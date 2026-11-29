@@ -16,12 +16,17 @@ export interface OrgContext {
     name: string;
     slug: string;
     description: string | null;
+    lifecycleStatus: "ACTIVE" | "COMPLETED" | "PENDING_DELETION" | "DELETED";
+    completedAt: Date | null;
+    deletionRequestedAt: Date | null;
+    scheduledDeletionAt: Date | null;
+    deletedAt: Date | null;
     createdAt: Date;
   };
   membership: {
     id: string;
     role: OrganizationRole;
-    status: "ACTIVE";
+    status: "ACTIVE" | "REVOKED";
     joinedAt: Date;
   };
 }

@@ -2,8 +2,18 @@
 
 import { useState, useTransition } from "react";
 import { ArrowRightLeft, Building2, CircleAlert, LogOut, Moon, Plus, Sun } from "lucide-react";
-import type { OrganizationSummary, UserSummary } from "@devcollab/shared";
-import { leaveOrganizationAction, switchOrganizationAction, type ActionState } from "@/app/app/actions";
+import type {
+  OrganizationCompletionRecordDto,
+  OrganizationSummary,
+  UserSummary,
+} from "@devcollab/shared";
+import {
+  cancelOrganizationDeletionAction,
+  leaveOrganizationAction,
+  reopenOrganizationAction,
+  switchOrganizationAction,
+  type ActionState,
+} from "@/app/app/actions";
 import { Button } from "@/components/ui/button";
 import { PendingLink } from "@/components/ui/pending-link";
 import { useWorkspaceTheme } from "@/components/workspace-theme/workspace-theme";
@@ -13,10 +23,14 @@ export function ProfilePanel({
   user,
   organizations,
   activeOrgId,
+  completedOrganizations = [],
+  completionHistory = [],
 }: {
   user: UserSummary;
   organizations: OrganizationSummary[];
   activeOrgId: string | null;
+  completedOrganizations?: OrganizationSummary[];
+  completionHistory?: OrganizationCompletionRecordDto[];
 }) {
   const { theme, toggleTheme } = useWorkspaceTheme();
   const [feedback, setFeedback] = useState<ActionState | null>(null);
@@ -44,6 +58,24 @@ export function ProfilePanel({
       const res = await leaveOrganizationAction(orgId);
       if (res?.error) setFeedback(res);
       setLeaveTarget(null);
+    });
+  }
+
+  function handleReopen(orgId: string) {
+    setFeedback(null);
+    startTransition(async () => {
+      const res = await reopenOrganizationAction(orgId);
+      if (res?.error) setFeedback(res);
+      if (res?.success) setFeedback(res);
+    });
+  }
+
+  function handleCancelDeletion(orgId: string) {
+    setFeedback(null);
+    startTransition(async () => {
+      const res = await cancelOrganizationDeletionAction(orgId);
+      if (res?.error) setFeedback(res);
+      if (res?.success) setFeedback(res);
     });
   }
 
@@ -187,6 +219,66 @@ export function ProfilePanel({
           </div>
         </section>
       </div>
+
+      {(completedOrganizations.length > 0 || completionHistory.length > 0) && (
+        <section className="app-card" aria-labelledby="profile-completed-heading" style={{ marginTop: "1rem" }}>
+          <div className="app-card-header">
+            <h2 id="profile-completed-heading">Completed Work</h2>
+            <span className="badge">
+              {completedOrganizations.length + completionHistory.filter((record) => record.organizationId === null).length} records
+            </span>
+          </div>
+          {completionHistory.length === 0 ? (
+            <p className="field-hint">No organization completion history yet.</p>
+          ) : (
+            <div className="form-stack">
+              {completionHistory.map((record) => (
+                <article key={record.id} className="member-cell" style={{ justifyContent: "space-between" }}>
+                  <div>
+                    <strong>{record.status === "DELETED" ? "Permanently deleted" : record.status === "DELETION_SCHEDULED" ? "Deletion scheduled" : "Work completed"} — {record.formerOrganizationName}</strong>
+                    <p className="field-hint" style={{ marginTop: ".2rem" }}>
+                      {record.status === "DELETION_SCHEDULED" && record.scheduledDeletionAt
+                        ? `Permanently deleted on ${new Date(record.scheduledDeletionAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`
+                        : record.status === "DELETED" && record.deletedAt
+                          ? `Deleted ${new Date(record.deletedAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`
+                          : `Completed ${new Date(record.completedAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`}
+                    </p>
+                  </div>
+                  {record.organizationId && record.status !== "DELETED" && (
+                    <div className="inline-actions">
+                      <span className="badge badge-accent">
+                        {record.status === "DELETION_SCHEDULED" ? "Deletion recovery" : "Read-only archive"}
+                      </span>
+                      {record.status === "COMPLETED" && (
+                        <Button
+                          type="button"
+                          size="compact"
+                          variant="secondary"
+                          disabled={busy}
+                          onClick={() => handleReopen(record.organizationId!)}
+                        >
+                          Reopen
+                        </Button>
+                      )}
+                      {record.status === "DELETION_SCHEDULED" && (
+                        <Button
+                          type="button"
+                          size="compact"
+                          variant="secondary"
+                          disabled={busy}
+                          onClick={() => handleCancelDeletion(record.organizationId!)}
+                        >
+                          Cancel Deletion
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       <ConfirmDialog
         open={Boolean(leaveTarget)}

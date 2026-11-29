@@ -28,6 +28,7 @@ export class OrganizationsController {
     return this.organizations.listForUser(request.userId);
   }
 
+
   @Post()
   @UseGuards(WriteRateLimitGuard)
   async create(
@@ -72,5 +73,58 @@ export class OrganizationsController {
   async leave(@Req() request: ScopedRequest, @Param("orgId") orgId: string) {
     if (!request.userId) throw new UnauthorizedException();
     return this.organizations.leaveOrganization(request.userId, orgId);
+  }
+
+  @Get("completed")
+  async completed(@Req() request: ScopedRequest) {
+    if (!request.userId) throw new UnauthorizedException();
+    return this.organizations.listCompletedForUser(request.userId);
+  }
+
+  @Get("completion-history")
+  async completionHistory(@Req() request: ScopedRequest) {
+    if (!request.userId) throw new UnauthorizedException();
+    return this.organizations.completionHistoryForUser(request.userId);
+  }
+
+  @Post(":orgId/complete")
+  @UseGuards(OrgAccessGuard, WriteRateLimitGuard)
+  @RequireOrgRoles("OWNER")
+  async complete(@Req() request: ScopedRequest, @Param("orgId") orgId: string) {
+    if (!request.userId) throw new UnauthorizedException();
+    return this.organizations.completeOrganization(request.userId, orgId);
+  }
+
+  @Post(":orgId/reopen")
+  @UseGuards(OrgAccessGuard, WriteRateLimitGuard)
+  @RequireOrgRoles("OWNER")
+  async reopen(@Req() request: ScopedRequest, @Param("orgId") orgId: string) {
+    if (!request.userId) throw new UnauthorizedException();
+    return this.organizations.reopenOrganization(request.userId, orgId);
+  }
+
+  @Post(":orgId/schedule-deletion")
+  @UseGuards(OrgAccessGuard, WriteRateLimitGuard)
+  @RequireOrgRoles("OWNER")
+  async scheduleDeletion(@Req() request: ScopedRequest, @Param("orgId") orgId: string) {
+    if (!request.userId) throw new UnauthorizedException();
+    return this.organizations.scheduleOrganizationDeletion(request.userId, orgId);
+  }
+
+  @Post(":orgId/cancel-deletion")
+  @UseGuards(OrgAccessGuard, WriteRateLimitGuard)
+  @RequireOrgRoles("OWNER")
+  async cancelDeletion(@Req() request: ScopedRequest, @Param("orgId") orgId: string) {
+    if (!request.userId) throw new UnauthorizedException();
+    return this.organizations.cancelOrganizationDeletion(request.userId, orgId);
+  }
+
+  @Get(":orgId/export")
+  @UseGuards(OrgAccessGuard)
+  @RequireOrgRoles("OWNER")
+  @Header("Cache-Control", "private, no-store")
+  async exportOrganization(@Req() request: ScopedRequest, @Param("orgId") orgId: string) {
+    if (!request.userId) throw new UnauthorizedException();
+    return this.organizations.exportOrganization(request.userId, orgId);
   }
 }

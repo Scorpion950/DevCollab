@@ -19,6 +19,7 @@ export interface ActionState {
   inviteUrl?: string;
   invitedEmail?: string;
   invitedRole?: OrganizationRole;
+  exportData?: unknown;
 }
 
 function setActiveOrgCookie(
@@ -108,6 +109,68 @@ export async function updateOrganizationAction(
 
   revalidatePath("/app", "layout");
   return { success: "Organization settings updated." };
+}
+
+export async function completeOrganizationAction(orgId: string): Promise<ActionState> {
+  const session = await getAuthenticatedSession();
+  const res = await apiUserFetch<OrganizationSummary>(
+    session.user!.id!,
+    `/organizations/${encodeURIComponent(orgId)}/complete`,
+    { method: "POST" },
+  );
+  if (!res.ok) return { error: res.message };
+  const cookieStore = await cookies();
+  if (cookieStore.get(ACTIVE_ORG_COOKIE)?.value === orgId) cookieStore.delete(ACTIVE_ORG_COOKIE);
+  revalidatePath("/app", "layout");
+  return { success: "Work completed." };
+}
+
+export async function reopenOrganizationAction(orgId: string): Promise<ActionState> {
+  const session = await getAuthenticatedSession();
+  const res = await apiUserFetch<OrganizationSummary>(
+    session.user!.id!,
+    `/organizations/${encodeURIComponent(orgId)}/reopen`,
+    { method: "POST" },
+  );
+  if (!res.ok) return { error: res.message };
+  revalidatePath("/app", "layout");
+  return { success: "Organization reopened." };
+}
+
+export async function scheduleOrganizationDeletionAction(orgId: string): Promise<ActionState> {
+  const session = await getAuthenticatedSession();
+  const res = await apiUserFetch<{ scheduled: true; scheduledDeletionAt: string }>(
+    session.user!.id!,
+    `/organizations/${encodeURIComponent(orgId)}/schedule-deletion`,
+    { method: "POST" },
+  );
+  if (!res.ok) return { error: res.message };
+  const cookieStore = await cookies();
+  if (cookieStore.get(ACTIVE_ORG_COOKIE)?.value === orgId) cookieStore.delete(ACTIVE_ORG_COOKIE);
+  revalidatePath("/app", "layout");
+  return { success: `Organization scheduled for deletion on ${new Date(res.data.scheduledDeletionAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}.` };
+}
+
+export async function exportOrganizationAction(orgId: string): Promise<ActionState> {
+  const session = await getAuthenticatedSession();
+  const res = await apiUserFetch<unknown>(
+    session.user!.id!,
+    `/organizations/${encodeURIComponent(orgId)}/export`,
+  );
+  if (!res.ok) return { error: res.message };
+  return { success: "Organization export prepared.", exportData: res.data };
+}
+
+export async function cancelOrganizationDeletionAction(orgId: string): Promise<ActionState> {
+  const session = await getAuthenticatedSession();
+  const res = await apiUserFetch<OrganizationSummary>(
+    session.user!.id!,
+    `/organizations/${encodeURIComponent(orgId)}/cancel-deletion`,
+    { method: "POST" },
+  );
+  if (!res.ok) return { error: res.message };
+  revalidatePath("/app", "layout");
+  return { success: "Organization deletion canceled." };
 }
 
 export async function leaveOrganizationAction(orgId: string): Promise<ActionState> {

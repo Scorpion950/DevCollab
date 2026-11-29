@@ -1,5 +1,6 @@
 import {
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   UnauthorizedException,
@@ -25,7 +26,11 @@ export class OrganizationsService {
 
   async listForUser(userId: string): Promise<OrganizationSummary[]> {
     const memberships = await this.db.prisma.organizationMembership.findMany({
-      where: { userId, status: "ACTIVE" },
+      where: {
+        userId,
+        status: "ACTIVE",
+        organization: { lifecycleStatus: "ACTIVE" },
+      },
       orderBy: [{ joinedAt: "asc" }],
       include: {
         organization: {
@@ -34,6 +39,11 @@ export class OrganizationsService {
             name: true,
             slug: true,
             description: true,
+            lifecycleStatus: true,
+            completedAt: true,
+            deletionRequestedAt: true,
+            scheduledDeletionAt: true,
+            deletedAt: true,
             createdAt: true,
             _count: { select: { memberships: true, projects: true } },
           },
@@ -76,6 +86,11 @@ export class OrganizationsService {
                 name: true,
                 slug: true,
                 description: true,
+                lifecycleStatus: true,
+                completedAt: true,
+                deletionRequestedAt: true,
+                scheduledDeletionAt: true,
+                deletedAt: true,
                 createdAt: true,
                 _count: { select: { memberships: true, projects: true } },
               },
@@ -112,6 +127,11 @@ export class OrganizationsService {
             name: true,
             slug: true,
             description: true,
+            lifecycleStatus: true,
+            completedAt: true,
+            deletionRequestedAt: true,
+            scheduledDeletionAt: true,
+            deletedAt: true,
             createdAt: true,
             _count: { select: { memberships: true, projects: true } },
           },
@@ -154,6 +174,11 @@ export class OrganizationsService {
               name: true,
               slug: true,
               description: true,
+              lifecycleStatus: true,
+              completedAt: true,
+              deletionRequestedAt: true,
+              scheduledDeletionAt: true,
+              deletedAt: true,
               createdAt: true,
               _count: { select: { memberships: true, projects: true } },
             },
@@ -177,6 +202,11 @@ export class OrganizationsService {
               name: true,
               slug: true,
               description: true,
+              lifecycleStatus: true,
+              completedAt: true,
+              deletionRequestedAt: true,
+              scheduledDeletionAt: true,
+              deletedAt: true,
               createdAt: true,
               _count: { select: { memberships: true, projects: true } },
             },
@@ -235,6 +265,285 @@ export class OrganizationsService {
       ),
       members: members.map(toOrganizationMemberDto),
       recentActivity: recentActivity.map(toAuditLogEntryDto),
+    };
+  }
+
+  private async requireOwner(orgId: string, actorUserId: string) {
+    const membership = await this.db.prisma.organizationMembership.findUnique({
+      where: { organizationId_userId: { organizationId: orgId, userId: actorUserId } },
+      include: { organization: true },
+    });
+    if (!membership || membership.status !== "ACTIVE" || membership.role !== "OWNER") {
+      throw new ForbiddenException("Only an organization Owner can change its lifecycle.");
+    }
+    return membership;
+  }
+
+  async listCompletedForUser(userId: string): Promise<OrganizationSummary[]> {
+    const memberships = await this.db.prisma.organizationMembership.findMany({
+      where: {
+        userId,
+        status: "ACTIVE",
+        organization: { lifecycleStatus: { in: ["COMPLETED", "PENDING_DELETION"] } },
+      },
+      include: {
+        organization: {
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+            description: true,
+            lifecycleStatus: true,
+            completedAt: true,
+            deletionRequestedAt: true,
+            scheduledDeletionAt: true,
+            deletedAt: true,
+            createdAt: true,
+            _count: { select: { memberships: true, projects: true } },
+          },
+        },
+      },
+    });
+    return memberships.map(toOrganizationSummary);
+  }
+
+  async completionHistoryForUser(userId: string) {
+    const records = await this.db.prisma.organizationCompletionRecord.findMany({
+      where: { creatorId: userId },
+      orderBy: [{ createdAt: "desc" }],
+    });
+    return records.map((record) => ({
+      id: record.id,
+      formerOrganizationName: record.formerOrganizationName,
+      status: record.status,
+      completedAt: record.completedAt.toISOString(),
+      deletionRequestedAt: record.deletionRequestedAt?.toISOString() ?? null,
+      scheduledDeletionAt: record.scheduledDeletionAt?.toISOString() ?? null,
+      deletedAt: record.deletedAt?.toISOString() ?? null,
+      organizationId: record.organizationId,
+    }));
+  }
+
+  async completeOrganization(actorUserId: string, orgId: string): Promise<OrganizationSummary> {
+    const membership = await this.requireOwner(orgId, actorUserId);
+    if (membership.organization.lifecycleStatus !== "ACTIVE") {
+      throw new ConflictException("Only an active organization can be marked as completed.");
+    }
+    const completedAt = new Date();
+    await this.db.prisma.$transaction(async (tx) => {
+      await tx.organization.update({
+        where: { id: orgId },
+        data: { lifecycleStatus: "COMPLETED", completedAt },
+      });
+      await tx.organizationInvitation.updateMany({
+        where: { organizationId: orgId, status: "PENDING" },
+        data: { status: "REVOKED" },
+      });
+      await tx.agentRun.updateMany({
+        where: {
+          organizationId: orgId,
+          status: { in: ["QUEUED", "PLANNING", "AWAITING_APPROVAL", "RUNNING", "AWAITING_REVIEW"] },
+        },
+        data: { status: "CANCELLED", cancelRequestedAt: completedAt, completedAt },
+      });
+      await tx.collabSession.updateMany({
+        where: { organizationId: orgId, status: "ACTIVE" },
+        data: { status: "CLOSED", closedAt: completedAt, closedById: actorUserId },
+      });
+      await tx.devWorkspace.updateMany({
+        where: { organizationId: orgId, deletedAt: null },
+        data: { status: "SUSPENDED", suspendedAt: completedAt },
+      });
+      const existing = await tx.organizationCompletionRecord.findFirst({
+        where: { organizationId: orgId, creatorId: actorUserId },
+      });
+      if (existing) {
+        await tx.organizationCompletionRecord.update({
+          where: { id: existing.id },
+          data: { status: "COMPLETED", completedAt, deletionRequestedAt: null, scheduledDeletionAt: null, deletedAt: null },
+        });
+      } else {
+        await tx.organizationCompletionRecord.create({
+          data: {
+            creatorId: actorUserId,
+            organizationId: orgId,
+            formerOrganizationName: membership.organization.name,
+            status: "COMPLETED",
+            completedAt,
+            updatedAt: completedAt,
+          },
+        });
+      }
+    });
+    return toOrganizationSummary({
+      ...membership,
+      organization: { ...membership.organization, lifecycleStatus: "COMPLETED", completedAt },
+    });
+  }
+
+  async reopenOrganization(actorUserId: string, orgId: string): Promise<OrganizationSummary> {
+    const membership = await this.requireOwner(orgId, actorUserId);
+    if (membership.organization.lifecycleStatus !== "COMPLETED") {
+      throw new ConflictException("Only a completed organization can be reopened.");
+    }
+    const reopened = await this.db.prisma.$transaction(async (tx) => {
+      await tx.organization.update({
+        where: { id: orgId },
+        data: { lifecycleStatus: "ACTIVE", completedAt: null },
+      });
+      await tx.organizationCompletionRecord.updateMany({
+        where: { organizationId: orgId, creatorId: actorUserId, status: "COMPLETED" },
+        data: { status: "COMPLETED", completedAt: membership.organization.completedAt ?? new Date() },
+      });
+      return tx.organizationMembership.findUniqueOrThrow({
+        where: { organizationId_userId: { organizationId: orgId, userId: actorUserId } },
+        include: { organization: true },
+      });
+    });
+    return toOrganizationSummary(reopened);
+  }
+
+  async scheduleOrganizationDeletion(actorUserId: string, orgId: string) {
+    const membership = await this.requireOwner(orgId, actorUserId);
+    if (membership.organization.lifecycleStatus === "PENDING_DELETION") {
+      throw new ConflictException("Organization deletion is already scheduled.");
+    }
+    if (membership.organization.lifecycleStatus === "DELETED") {
+      throw new NotFoundException("Organization no longer exists.");
+    }
+    const now = new Date();
+    const scheduledDeletionAt = new Date(now.getTime() + 48 * 60 * 60 * 1000);
+    await this.db.prisma.$transaction(async (tx) => {
+      await tx.organization.update({
+        where: { id: orgId },
+        data: {
+          lifecycleStatus: "PENDING_DELETION",
+          deletionRequestedAt: now,
+          scheduledDeletionAt,
+          deletionCleanupAttemptedAt: null,
+        },
+      });
+      await tx.organizationMembership.updateMany({
+        where: { organizationId: orgId, role: { not: "OWNER" }, status: "ACTIVE" },
+        data: { status: "REVOKED" },
+      });
+      await tx.organizationInvitation.updateMany({
+        where: { organizationId: orgId, status: "PENDING" },
+        data: { status: "REVOKED" },
+      });
+      await tx.collabSession.updateMany({
+        where: { organizationId: orgId, status: "ACTIVE" },
+        data: { status: "CLOSED", closedAt: now, closedById: actorUserId },
+      });
+      await tx.agentRun.updateMany({
+        where: {
+          organizationId: orgId,
+          status: { in: ["QUEUED", "PLANNING", "AWAITING_APPROVAL", "RUNNING", "AWAITING_REVIEW"] },
+        },
+        data: { status: "CANCELLED", cancelRequestedAt: now, completedAt: now },
+      });
+      await tx.devWorkspace.updateMany({
+        where: { organizationId: orgId, deletedAt: null },
+        data: { status: "SUSPENDED", suspendedAt: now, stoppedAt: now },
+      });
+      const existing = await tx.organizationCompletionRecord.findFirst({
+        where: { organizationId: orgId, creatorId: actorUserId },
+      });
+      if (existing) {
+        await tx.organizationCompletionRecord.update({
+          where: { id: existing.id },
+          data: { status: "DELETION_SCHEDULED", deletionRequestedAt: now, scheduledDeletionAt },
+        });
+      } else {
+        await tx.organizationCompletionRecord.create({
+          data: {
+            creatorId: actorUserId,
+            organizationId: orgId,
+            formerOrganizationName: membership.organization.name,
+            status: "DELETION_SCHEDULED",
+            completedAt: membership.organization.completedAt ?? now,
+            deletionRequestedAt: now,
+            scheduledDeletionAt,
+            updatedAt: now,
+          },
+        });
+      }
+    });
+    return { scheduled: true, scheduledDeletionAt: scheduledDeletionAt.toISOString() };
+  }
+
+  async cancelOrganizationDeletion(actorUserId: string, orgId: string): Promise<OrganizationSummary> {
+    const membership = await this.requireOwner(orgId, actorUserId);
+    if (membership.organization.lifecycleStatus !== "PENDING_DELETION") {
+      throw new ConflictException("Organization deletion is not currently scheduled.");
+    }
+    if (
+      membership.organization.scheduledDeletionAt &&
+      membership.organization.scheduledDeletionAt.getTime() <= Date.now()
+    ) {
+      throw new ConflictException("The 48-hour recovery window has ended.");
+    }
+    const restored = await this.db.prisma.$transaction(async (tx) => {
+      await tx.organization.update({
+        where: { id: orgId },
+        data: {
+          lifecycleStatus: "ACTIVE",
+          deletionRequestedAt: null,
+          scheduledDeletionAt: null,
+          deletionCleanupAttemptedAt: null,
+        },
+      });
+      await tx.organizationMembership.updateMany({
+        where: { organizationId: orgId, status: "REVOKED" },
+        data: { status: "ACTIVE" },
+      });
+      await tx.organizationCompletionRecord.updateMany({
+        where: { organizationId: orgId, creatorId: actorUserId, status: "DELETION_SCHEDULED" },
+        data: { status: "COMPLETED", deletionRequestedAt: null, scheduledDeletionAt: null },
+      });
+      return tx.organizationMembership.findUniqueOrThrow({
+        where: { organizationId_userId: { organizationId: orgId, userId: actorUserId } },
+        include: { organization: true },
+      });
+    });
+    return toOrganizationSummary(restored);
+  }
+
+  async exportOrganization(actorUserId: string, orgId: string) {
+    const membership = await this.requireOwner(orgId, actorUserId);
+    const [projects, tasks, comments, members, invitations] = await Promise.all([
+      this.db.prisma.project.findMany({ where: { organizationId: orgId } }),
+      this.db.prisma.task.findMany({ where: { organizationId: orgId } }),
+      this.db.prisma.taskComment.findMany({ where: { task: { organizationId: orgId } } }),
+      this.db.prisma.organizationMembership.findMany({
+        where: { organizationId: orgId },
+        include: { user: { select: { name: true, email: true } } },
+      }),
+      this.db.prisma.organizationInvitation.findMany({ where: { organizationId: orgId } }),
+    ]);
+    return {
+      exportedAt: new Date().toISOString(),
+      organization: {
+        id: membership.organization.id,
+        name: membership.organization.name,
+        slug: membership.organization.slug,
+        description: membership.organization.description,
+        lifecycleStatus: membership.organization.lifecycleStatus,
+        completedAt: membership.organization.completedAt?.toISOString() ?? null,
+      },
+      members: members.map((member) => ({
+        name: member.user.name,
+        role: member.role,
+        status: member.status,
+      })),
+      projects: projects.map(({ id, name, key, slug, description, status, createdAt, updatedAt }) =>
+        ({ id, name, key, slug, description, status, createdAt, updatedAt })),
+      tasks: tasks.map(({ id, sequenceNumber, title, description, status, priority, labels, dueDate, createdAt, updatedAt }) =>
+        ({ id, sequenceNumber, title, description, status, priority, labels, dueDate, createdAt, updatedAt })),
+      comments: comments.map(({ id, body, createdAt, updatedAt }) =>
+        ({ id, body, createdAt, updatedAt })),
+      invitations: invitations.map(({ email, role, status, expiresAt }) =>
+        ({ email, role, status, expiresAt })),
     };
   }
 

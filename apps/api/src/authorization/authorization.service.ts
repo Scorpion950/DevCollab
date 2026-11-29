@@ -64,7 +64,18 @@ export class AuthorizationService {
       },
       include: {
         organization: {
-          select: { id: true, name: true, slug: true, description: true, createdAt: true },
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+            description: true,
+            lifecycleStatus: true,
+            completedAt: true,
+            deletionRequestedAt: true,
+            scheduledDeletionAt: true,
+            deletedAt: true,
+            createdAt: true,
+          },
         },
       },
     });

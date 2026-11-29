@@ -4,7 +4,12 @@ import { useActionState, useState, useTransition } from "react";
 import { CircleAlert, CircleCheck, LogOut } from "lucide-react";
 import type { OrganizationSummary } from "@devcollab/shared";
 import {
+  completeOrganizationAction,
+  cancelOrganizationDeletionAction,
+  exportOrganizationAction,
   leaveOrganizationAction,
+  reopenOrganizationAction,
+  scheduleOrganizationDeletionAction,
   updateOrganizationAction,
   type ActionState,
 } from "@/app/app/actions";
@@ -23,6 +28,10 @@ export function OrgSettingsForm({
   const [leaveFeedback, setLeaveFeedback] = useState<ActionState | null>(null);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [leaving, startLeave] = useTransition();
+  const [confirmComplete, setConfirmComplete] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [lifecycleFeedback, setLifecycleFeedback] = useState<ActionState | null>(null);
+  const [lifecycleBusy, startLifecycle] = useTransition();
 
   function handleLeave() {
     startLeave(async () => {
@@ -31,6 +40,40 @@ export function OrgSettingsForm({
         setLeaveFeedback(res);
       }
       setConfirmLeave(false);
+    });
+  }
+
+  function runLifecycle(action: () => Promise<ActionState | undefined>) {
+    setLifecycleFeedback(null);
+    startLifecycle(async () => {
+      const result = await action();
+      if (result?.error) setLifecycleFeedback(result);
+      if (result?.success) setLifecycleFeedback(result);
+      setConfirmComplete(false);
+      setConfirmDelete(false);
+    });
+  }
+
+  function handleExport() {
+    setLifecycleFeedback(null);
+    startLifecycle(async () => {
+      const result = await exportOrganizationAction(organization.id);
+      if (result?.error) {
+        setLifecycleFeedback(result);
+        return;
+      }
+      if (result?.exportData) {
+        const blob = new Blob([JSON.stringify(result.exportData, null, 2)], {
+          type: "application/json",
+        });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = `devcollab-${organization.slug}-export.json`;
+        anchor.click();
+        URL.revokeObjectURL(url);
+        setLifecycleFeedback({ success: "Organization export downloaded." });
+      }
     });
   }
 
@@ -118,6 +161,95 @@ export function OrgSettingsForm({
         </form>
       </section>
 
+      {organization.role === "OWNER" && (
+        <section className="app-card" aria-labelledby="org-lifecycle-heading">
+          <div className="app-card-header">
+            <h2 id="org-lifecycle-heading">Organization lifecycle</h2>
+            <span className="badge">{organization.lifecycleStatus.replaceAll("_", " ")}</span>
+          </div>
+
+          {lifecycleFeedback?.error && (
+            <p className="banner banner-error" role="alert">
+              <CircleAlert size={16} /> {lifecycleFeedback.error}
+            </p>
+          )}
+          {lifecycleFeedback?.success && (
+            <p className="banner banner-success" role="status">
+              <CircleCheck size={16} /> {lifecycleFeedback.success}
+            </p>
+          )}
+
+          {organization.lifecycleStatus === "ACTIVE" && (
+            <>
+              <p className="field-hint" style={{ marginBottom: "1rem" }}>
+                Completed organizations are preserved in read-only form.
+              </p>
+              <div className="inline-actions">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="compact"
+                  disabled={lifecycleBusy}
+                  onClick={handleExport}
+                >
+                  Export Organization
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="compact"
+                  disabled={lifecycleBusy}
+                  onClick={() => setConfirmComplete(true)}
+                >
+                  Mark as Completed
+                </Button>
+                <button
+                  type="button"
+                  className="btn-danger-ghost"
+                  disabled={lifecycleBusy}
+                  onClick={() => setConfirmDelete(true)}
+                >
+                  Delete Organization
+                </button>
+              </div>
+            </>
+          )}
+
+          {organization.lifecycleStatus === "COMPLETED" && (
+            <div className="inline-actions">
+              <Button
+                type="button"
+                size="compact"
+                disabled={lifecycleBusy}
+                onClick={() => runLifecycle(() => reopenOrganizationAction(organization.id))}
+              >
+                Reopen Organization
+              </Button>
+            </div>
+          )}
+
+          {organization.lifecycleStatus === "PENDING_DELETION" && (
+            <div>
+              <p className="banner banner-warning" role="status" style={{ marginBottom: "1rem" }}>
+                Organization scheduled for permanent deletion
+                {organization.scheduledDeletionAt
+                  ? ` on ${new Date(organization.scheduledDeletionAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`
+                  : ""}.
+              </p>
+              <Button
+                type="button"
+                variant="secondary"
+                size="compact"
+                disabled={lifecycleBusy}
+                onClick={() => runLifecycle(() => cancelOrganizationDeletionAction(organization.id))}
+              >
+                Cancel Deletion
+              </Button>
+            </div>
+          )}
+        </section>
+      )}
+
       <section className="app-card" aria-labelledby="org-membership-exit-heading">
         <div className="app-card-header">
           <h2 id="org-membership-exit-heading">Membership</h2>
@@ -145,6 +277,29 @@ export function OrgSettingsForm({
           <LogOut size={14} /> Leave {organization.name}
         </button>
       </section>
+
+      <ConfirmDialog
+        open={confirmComplete}
+        title="Mark organization as completed?"
+        description="This will move the organization into your completed work. Its projects and records will remain available in read-only mode."
+        confirmLabel="Mark as Completed"
+        busy={lifecycleBusy}
+        onConfirm={() => runLifecycle(() => completeOrganizationAction(organization.id))}
+        onCancel={() => setConfirmComplete(false)}
+      />
+
+      <ConfirmDialog
+        open={confirmDelete}
+        title="Delete this organization?"
+        description="This will remove access for everyone in the organization. Its projects, tasks, and related data will be permanently deleted after 48 hours. You can cancel during that period."
+        confirmLabel="Schedule Deletion"
+        confirmationText={organization.name}
+        confirmationLabel={`Type "${organization.name}" to confirm`}
+        danger
+        busy={lifecycleBusy}
+        onConfirm={() => runLifecycle(() => scheduleOrganizationDeletionAction(organization.id))}
+        onCancel={() => setConfirmDelete(false)}
+      />
 
       <ConfirmDialog
         open={confirmLeave}

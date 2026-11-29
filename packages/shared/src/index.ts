@@ -4,7 +4,9 @@ export interface HealthResponse {
 }
 
 export type OrganizationRole = "OWNER" | "ADMIN" | "MEMBER";
-export type MembershipStatus = "ACTIVE";
+export type MembershipStatus = "ACTIVE" | "REVOKED";
+export type OrganizationLifecycleStatus = "ACTIVE" | "COMPLETED" | "PENDING_DELETION" | "DELETED";
+export type OrganizationCompletionStatus = "COMPLETED" | "DELETION_SCHEDULED" | "DELETED";
 export type InvitationStatus = "PENDING" | "ACCEPTED" | "REVOKED" | "EXPIRED";
 export type ProjectStatus = "ACTIVE" | "ARCHIVED";
 export type ProjectRole = "PROJECT_MANAGER" | "DEVELOPER";
@@ -187,10 +189,26 @@ export interface OrganizationSummary {
   description: string | null;
   role: OrganizationRole;
   status: MembershipStatus;
+  lifecycleStatus: OrganizationLifecycleStatus;
+  completedAt: string | null;
+  deletionRequestedAt: string | null;
+  scheduledDeletionAt: string | null;
+  deletedAt: string | null;
   memberCount: number;
   projectCount: number;
   joinedAt: string;
   createdAt: string;
+}
+
+export interface OrganizationCompletionRecordDto {
+  id: string;
+  formerOrganizationName: string;
+  status: OrganizationCompletionStatus;
+  completedAt: string;
+  deletionRequestedAt: string | null;
+  scheduledDeletionAt: string | null;
+  deletedAt: string | null;
+  organizationId: string | null;
 }
 
 export interface ManagedProjectRef {

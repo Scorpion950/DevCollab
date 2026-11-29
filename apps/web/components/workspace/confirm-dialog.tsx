@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 
 export function ConfirmDialog({
@@ -12,6 +12,8 @@ export function ConfirmDialog({
   danger = false,
   onConfirm,
   onCancel,
+  confirmationText,
+  confirmationLabel,
 }: {
   open: boolean;
   title: string;
@@ -21,11 +23,18 @@ export function ConfirmDialog({
   danger?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
+  confirmationText?: string;
+  confirmationLabel?: string;
 }) {
   const titleId = useId();
   const descId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
+  const [typedName, setTypedName] = useState("");
+
+  useEffect(() => {
+    setTypedName("");
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -89,6 +98,19 @@ export function ConfirmDialog({
       >
         <h2 id={titleId}>{title}</h2>
         <p id={descId}>{description}</p>
+        {confirmationText && (
+          <label className="field-group" style={{ marginTop: ".75rem" }}>
+            {confirmationLabel ?? "Type the name to confirm"}
+            <input
+              type="text"
+              className="field-input"
+              value={typedName}
+              disabled={busy}
+              autoComplete="off"
+              onChange={(event) => setTypedName(event.target.value)}
+            />
+          </label>
+        )}
         <div className="inline-actions" style={{ justifyContent: "flex-end", marginTop: ".5rem" }}>
           <Button
             ref={cancelBtnRef}
@@ -101,11 +123,21 @@ export function ConfirmDialog({
             Cancel
           </Button>
           {danger ? (
-            <button type="button" className="btn-danger-ghost" disabled={busy} onClick={onConfirm}>
+            <button
+              type="button"
+              className="btn-danger-ghost"
+              disabled={busy || (confirmationText ? typedName !== confirmationText : false)}
+              onClick={onConfirm}
+            >
               {busy ? "Working…" : confirmLabel}
             </button>
           ) : (
-            <Button type="button" size="compact" disabled={busy} onClick={onConfirm}>
+            <Button
+              type="button"
+              size="compact"
+              disabled={busy || (confirmationText ? typedName !== confirmationText : false)}
+              onClick={onConfirm}
+            >
               {busy ? "Working…" : confirmLabel}
             </Button>
           )}

@@ -1,4 +1,4 @@
-import { CanActivate, ExecutionContext, Injectable } from "@nestjs/common";
+import { CanActivate, ExecutionContext, ForbiddenException, Injectable } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
 import type { OrganizationRole } from "@devcollab/shared";
 import { ORG_ROLES_KEY, type ScopedRequest } from "./authorization.constants";
@@ -22,6 +22,21 @@ export class OrgAccessGuard implements CanActivate {
       request.params?.orgId,
       roles,
     );
+    const lifecycle = request.orgContext.organization.lifecycleStatus;
+    const method = context.switchToHttp().getRequest().method?.toUpper?.() ?? "";
+    const url = context.switchToHttp().getRequest().originalUrl ?? "";
+    const lifecycleMutation =
+      /\/organizations\/[^/?]+\/(complete|reopen|schedule-deletion|cancel-deletion|export)$/.test(url);
+    if (lifecycle !== "ACTIVE" && !["GET", "HEAD", "OPTIONS"].includes(method) && !lifecycleMutation) {
+      throw new ForbiddenException(
+        lifecycle === "COMPLETED"
+          ? "This organization is completed and read-only."
+          : "This organization is unavailable because deletion is scheduled.",
+      );
+    }
+    if (lifecycle === "PENDING_DELETION" && !lifecycleMutation && method === "GET") {
+      throw new ForbiddenException("This organization is unavailable while deletion is pending.");
+    }
     return true;
   }
 }

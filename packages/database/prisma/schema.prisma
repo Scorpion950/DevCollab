@@ -57,6 +57,7 @@ model User {
   createdAiModelPricings  AiModelPricing[]         @relation("AiPricingCreator")
   updatedAiBudgets        AiBudgetConfig[]         @relation("AiBudgetUpdater")
   aiBudgetAuditEvents     AiBudgetAuditEvent[]     @relation("AiBudgetAuditActor")
+  organizationCompletionRecords OrganizationCompletionRecord[] @relation("OrganizationCompletionCreator")
 }
 model Account {
   userId String
@@ -102,6 +103,20 @@ enum OrganizationRole {
 
 enum MembershipStatus {
   ACTIVE
+  REVOKED
+}
+
+enum OrganizationLifecycleStatus {
+  ACTIVE
+  COMPLETED
+  PENDING_DELETION
+  DELETED
+}
+
+enum OrganizationCompletionStatus {
+  COMPLETED
+  DELETION_SCHEDULED
+  DELETED
 }
 
 enum InvitationStatus {
@@ -126,8 +141,16 @@ model Organization {
   name        String
   slug        String                   @unique
   description String?                  @db.Text
+  lifecycleStatus OrganizationLifecycleStatus @default(ACTIVE)
+  completedAt DateTime?
+  deletionRequestedAt DateTime?
+  scheduledDeletionAt DateTime?
+  deletionCleanupAttemptedAt DateTime?
+  deletedAt DateTime?
+  creatorId String?
   createdAt   DateTime                 @default(now())
   updatedAt   DateTime                 @updatedAt
+  completionRecords OrganizationCompletionRecord[]
   memberships OrganizationMembership[]
   invitations OrganizationInvitation[]
   projects    Project[]
@@ -153,6 +176,25 @@ model Organization {
   aiModelPricings     AiModelPricing[]
   aiBudgets           AiBudgetConfig[]
   aiBudgetAuditEvents AiBudgetAuditEvent[]
+}
+
+model OrganizationCompletionRecord {
+  id                    String                       @id @default(cuid())
+  creatorId             String
+  organizationId        String?
+  formerOrganizationName String
+  status                OrganizationCompletionStatus
+  completedAt           DateTime
+  deletionRequestedAt   DateTime?
+  scheduledDeletionAt   DateTime?
+  deletedAt             DateTime?
+  createdAt             DateTime                     @default(now())
+  updatedAt             DateTime                     @updatedAt
+  creator               User                         @relation("OrganizationCompletionCreator", fields: [creatorId], references: [id], onDelete: Cascade)
+  organization          Organization?                @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+
+  @@index([creatorId, createdAt])
+  @@index([organizationId])
 }
 
 model OrganizationMembership {

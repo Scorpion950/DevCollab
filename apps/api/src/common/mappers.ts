@@ -34,15 +34,20 @@ import type {
 
 export function toOrganizationSummary(input: {
   role: OrganizationRole;
-  status: "ACTIVE";
+  status: "ACTIVE" | "REVOKED";
   joinedAt: Date;
   organization: {
     id: string;
     name: string;
     slug: string;
     description: string | null;
+    lifecycleStatus?: "ACTIVE" | "COMPLETED" | "PENDING_DELETION" | "DELETED";
+    completedAt?: Date | null;
+    deletionRequestedAt?: Date | null;
+    scheduledDeletionAt?: Date | null;
+    deletedAt?: Date | null;
     createdAt: Date;
-    _count: { memberships: number; projects: number };
+    _count?: { memberships: number; projects: number };
   };
 }): OrganizationSummary {
   return {
@@ -52,8 +57,13 @@ export function toOrganizationSummary(input: {
     description: input.organization.description,
     role: input.role,
     status: input.status,
-    memberCount: input.organization._count.memberships,
-    projectCount: input.organization._count.projects,
+    lifecycleStatus: input.organization.lifecycleStatus ?? "ACTIVE",
+    completedAt: input.organization.completedAt?.toISOString() ?? null,
+    deletionRequestedAt: input.organization.deletionRequestedAt?.toISOString() ?? null,
+    scheduledDeletionAt: input.organization.scheduledDeletionAt?.toISOString() ?? null,
+    deletedAt: input.organization.deletedAt?.toISOString() ?? null,
+    memberCount: input.organization._count?.memberships ?? 0,
+    projectCount: input.organization._count?.projects ?? 0,
     joinedAt: input.joinedAt.toISOString(),
     createdAt: input.organization.createdAt.toISOString(),
   };
@@ -63,7 +73,7 @@ export function toOrganizationMemberDto(input: {
   id: string;
   userId: string;
   role: OrganizationRole;
-  status: "ACTIVE";
+  status: "ACTIVE" | "REVOKED";
   joinedAt: Date;
   user: { id: string; name: string | null; email: string; image: string | null };
 }): OrganizationMemberDto {

@@ -120,6 +120,12 @@ pnpm start:worker
 
 ---
 
+## Organization Lifecycle
+
+Organization Owners can mark an organization as completed to preserve its records in read-only mode, reopen it later, or schedule permanent deletion. Scheduling deletion requires the Owner to confirm the organization name and starts a 48-hour recovery window. The Owner can cancel deletion during that window; every other member loses access immediately. After the window expires, a retryable cleanup process permanently removes only that organization and its organization-owned data. The creator retains a minimal private completion/deletion history, and DevCollab never deletes external GitHub repositories.
+
+Before deletion, Owners can download a practical JSON export containing organization metadata, project summaries, task summaries, comments, member names/roles, and invitation metadata. Exports exclude authentication credentials and private account fields.
+
 ## Security Model Summary
 
 - **Sessions & BFF Boundary:** Auth.js JWT sessions verify server-side revocation rows in PostgreSQL on each request; Next.js BFF routes mint 30–45s HS256 user assertions (`devcollab-web` -> `devcollab-api`) so browsers never talk directly to internal APIs with raw identity headers.

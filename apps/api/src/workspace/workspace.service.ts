@@ -14,7 +14,11 @@ export class WorkspaceService {
         select: { id: true, name: true, email: true, image: true },
       }),
       this.db.prisma.organizationMembership.findMany({
-        where: { userId, status: "ACTIVE" },
+        where: {
+          userId,
+          status: "ACTIVE",
+          organization: { lifecycleStatus: "ACTIVE" },
+        },
         orderBy: [{ joinedAt: "asc" }],
         include: {
           organization: {
@@ -23,6 +27,11 @@ export class WorkspaceService {
               name: true,
               slug: true,
               description: true,
+              lifecycleStatus: true,
+              completedAt: true,
+              deletionRequestedAt: true,
+              scheduledDeletionAt: true,
+              deletedAt: true,
               createdAt: true,
               _count: { select: { memberships: true, projects: true } },
             },
