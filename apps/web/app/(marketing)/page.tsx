@@ -1,11 +1,11 @@
 import { Blocks, Bot, ChartNoAxesColumnIncreasing, CirclePlay, Database, GitMerge, Layers3, ListTodo, Monitor, PackageCheck, Server, SquareCode, UsersRound } from "lucide-react";
-import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { getCachedSession } from "@/lib/server/session";
 import { WorkspaceIllustration } from "@/components/workspace-illustration";
 import { PlatformConsole } from "@/components/demos/platform-console";
 import { Button } from "@/components/ui/button";
+import { PendingLink } from "@/components/ui/pending-link";
 
 const features = [
   { icon: Layers3, title: "Unified Engineering Workspace", body: "Keep a project’s tasks, branches, and reviews in one shared context." },
@@ -41,7 +41,7 @@ export default async function Home() {
             <p className="hero-description">One engineering workspace where developers and autonomous AI agents collaborate to turn tasks into working software.</p>
             <div className="hero-actions">
               <Button asChild><a href="#product"><SquareCode size={16} /> Explore the Platform</a></Button>
-              <Button asChild variant="secondary"><Link href="/how-it-works"><CirclePlay size={16} /> See How It Works</Link></Button>
+              <Button asChild variant="secondary"><PendingLink href="/how-it-works" pendingText="Loading guide"><CirclePlay size={16} /> See How It Works</PendingLink></Button>
             </div>
           </div>
           <WorkspaceIllustration />

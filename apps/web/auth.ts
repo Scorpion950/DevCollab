@@ -55,14 +55,16 @@ export const { handlers, auth, signIn, signOut } = NextAuth(() => {
           token.loginId = loginId;
           if (db) {
             const now = new Date();
-            await db.session.deleteMany({ where: { userId: user.id, expires: { lt: now } } }).catch(() => {});
-            await db.session.create({
-              data: {
-                sessionToken: loginId,
-                userId: user.id,
-                expires: new Date(Date.now() + 8 * 60 * 60 * 1000),
-              },
-            });
+            await Promise.all([
+              db.session.deleteMany({ where: { userId: user.id, expires: { lt: now } } }).catch(() => {}),
+              db.session.create({
+                data: {
+                  sessionToken: loginId,
+                  userId: user.id,
+                  expires: new Date(Date.now() + 8 * 60 * 60 * 1000),
+                },
+              }),
+            ]);
           }
           return token;
         }

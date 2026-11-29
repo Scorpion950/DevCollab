@@ -1,11 +1,11 @@
 "use client";
 
 import { useActionState, useMemo, useState } from "react";
-import Link from "next/link";
 import { CircleAlert, Columns3, FolderGit2, FolderPlus, Search, ShieldCheck, X } from "lucide-react";
 import type { OrganizationMemberDto, OrganizationRole, ProjectSummaryDto } from "@devcollab/shared";
 import { createProjectAction, type ActionState } from "@/app/app/actions";
 import { Button } from "@/components/ui/button";
+import { PendingLink } from "@/components/ui/pending-link";
 
 function suggestKey(name: string): string {
   const words = name
@@ -285,7 +285,7 @@ export function ProjectsDirectory({
 
                 <div>
                   <h3>
-                    <Link href={`/app/projects/${project.id}`}>{project.name}</Link>
+                    <PendingLink href={`/app/projects/${project.id}`}>{project.name}</PendingLink>
                   </h3>
                   <p style={{ marginTop: ".35rem" }}>
                     {project.description || "No description provided."}
@@ -303,19 +303,19 @@ export function ProjectsDirectory({
                 <div className="project-card-foot">
                   <div className="inline-actions" style={{ gap: ".45rem" }}>
                     <Button asChild variant="secondary" size="compact">
-                      <Link href={`/app/projects/${project.id}`}>Overview</Link>
+                      <PendingLink href={`/app/projects/${project.id}`}>Overview</PendingLink>
                     </Button>
                     <Button asChild variant="secondary" size="compact">
-                      <Link href={`/app/projects/${project.id}/tasks`}>
+                      <PendingLink href={`/app/projects/${project.id}/tasks`}>
                         <Columns3 size={14} /> Board
-                      </Link>
+                      </PendingLink>
                     </Button>
                   </div>
                   {project.canManageProject && (
                     <Button asChild size="compact">
-                      <Link href={`/app/projects/${project.id}/manage`}>
+                      <PendingLink href={`/app/projects/${project.id}/manage`}>
                         <ShieldCheck size={14} /> Manage
-                      </Link>
+                      </PendingLink>
                     </Button>
                   )}
                 </div>

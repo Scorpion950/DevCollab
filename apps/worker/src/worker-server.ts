@@ -461,6 +461,8 @@ export function createWorkerHttpServer(deps: {
     collabGateway,
     listen: () =>
       new Promise<number>((resolve, reject) => {
+        server.keepAliveTimeout = 65_000;
+        server.headersTimeout = 66_000;
         server.once("error", reject);
         server.listen(deps.config.workerHttpPort, deps.config.workerBindHost, () => {
           const addr = server.address();

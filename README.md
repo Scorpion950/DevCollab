@@ -142,6 +142,16 @@ pnpm --filter @devcollab/api test
 pnpm build
 ```
 
+After building, set `E2E_DATABASE_URL` to a disposable PostgreSQL database on the local machine (for example `devcollab_e2e`) and apply the repository migrations to it. The runner rejects remote database hosts, including Neon, and passes this explicit URL as both `DATABASE_URL` and `DIRECT_URL`; there is no fallback to configured development or production credentials. The E2E Worker consumes queued jobs, so reserve this database for tests only. Test cleanup deletes only records created by the E2E suites. The navigation suite uses Chromium or Edge and accepts an executable path through `E2E_BROWSER_PATH`.
+
+```sh
+node scripts/run-e2e.mjs prod brick7
+node scripts/run-e2e.mjs dev navigation
+node scripts/run-e2e.mjs
+```
+
+Production suites use web/API/Worker ports `3011/4011/4111`. Development suites use `3012/4012/4112`. Pass one or more suite names to rerun just those files.
+
 For end-to-end QA flows in the browser, see [`docs/MANUAL_TESTING_GUIDE.md`](docs/MANUAL_TESTING_GUIDE.md).
 
 ---

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Menu, X } from "lucide-react";
 import { Wordmark } from "./brand";
 import { Button } from "./ui/button";
+import { PendingLink } from "./ui/pending-link";
 
 const sections = [
   { name: "Product", href: "/#product" }, { name: "Features", href: "/#features" }, { name: "Architecture", href: "/#architecture" },
@@ -39,9 +40,13 @@ export function Navigation({
         <nav aria-label="Main navigation" className="desktop-nav">{navLinks}</nav>
         <div className="nav-actions">
           <Button size="compact" asChild>
-            <Link href={authenticated ? "/app" : "/auth/sign-in"} onClick={() => setOpen(false)}>
+            <PendingLink
+              href={authenticated ? "/app" : "/auth/sign-in"}
+              pendingText={authenticated ? "Opening workspace" : "Opening sign in"}
+              onClick={() => setOpen(false)}
+            >
               {authenticated ? "Open Workspace" : "Get Started"}
-            </Link>
+            </PendingLink>
           </Button>
           <button className="menu-toggle" type="button" ref={toggle} aria-expanded={open} aria-controls="mobile-menu" aria-label={open ? "Close navigation" : "Open navigation"} onClick={() => setOpen(!open)}>
             {open ? <X /> : <Menu />}

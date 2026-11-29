@@ -1,5 +1,26 @@
-import Link from "next/link";
-import { BarChart3, Bot, Code2, Columns3, FolderGit2, FolderKanban, GitPullRequest, List, ShieldCheck } from "lucide-react";
+import {
+  BarChart3,
+  Bot,
+  Code2,
+  Columns3,
+  FolderGit2,
+  FolderKanban,
+  GitPullRequest,
+  List,
+  ShieldCheck,
+} from "lucide-react";
+import { PendingLink } from "@/components/ui/pending-link";
+
+type ProjectSubnavSection =
+  | "overview"
+  | "board"
+  | "list"
+  | "repository"
+  | "pull-requests"
+  | "ai"
+  | "ide"
+  | "analytics"
+  | "manage";
 
 export function ProjectSubnav({
   projectId,
@@ -7,77 +28,36 @@ export function ProjectSubnav({
   canManageProject,
 }: {
   projectId: string;
-  active: "overview" | "board" | "list" | "repository" | "pull-requests" | "ai" | "ide" | "analytics" | "manage";
+  active: ProjectSubnavSection;
   canManageProject: boolean;
 }) {
   const base = `/app/projects/${projectId}`;
+  const items = [
+    { key: "overview", href: base, label: "Overview", Icon: FolderKanban, visible: true },
+    { key: "board", href: `${base}/tasks`, label: "Board", Icon: Columns3, visible: true },
+    { key: "list", href: `${base}/tasks?view=list`, label: "List", Icon: List, visible: true },
+    { key: "repository", href: `${base}/repository`, label: "Repository", Icon: FolderGit2, visible: true },
+    { key: "pull-requests", href: `${base}/pull-requests`, label: "Pull Requests", Icon: GitPullRequest, visible: true },
+    { key: "ai", href: `${base}/ai`, label: "AI Agents", Icon: Bot, visible: true },
+    { key: "ide", href: `${base}/ide`, label: "IDE", Icon: Code2, visible: true },
+    { key: "analytics", href: `${base}/analytics`, label: "Analytics", Icon: BarChart3, visible: true },
+    { key: "manage", href: `${base}/manage`, label: "Management", Icon: ShieldCheck, visible: canManageProject },
+  ] as const;
+
   return (
     <nav className="project-subnav" aria-label="Project sections">
-      <Link
-        href={base}
-        className="project-subnav-link"
-        aria-current={active === "overview" ? "page" : undefined}
-      >
-        <FolderKanban size={15} /> Overview
-      </Link>
-      <Link
-        href={`${base}/tasks`}
-        className="project-subnav-link"
-        aria-current={active === "board" ? "page" : undefined}
-      >
-        <Columns3 size={15} /> Board
-      </Link>
-      <Link
-        href={`${base}/tasks?view=list`}
-        className="project-subnav-link"
-        aria-current={active === "list" ? "page" : undefined}
-      >
-        <List size={15} /> List
-      </Link>
-      <Link
-        href={`${base}/repository`}
-        className="project-subnav-link"
-        aria-current={active === "repository" ? "page" : undefined}
-      >
-        <FolderGit2 size={15} /> Repository
-      </Link>
-      <Link
-        href={`${base}/pull-requests`}
-        className="project-subnav-link"
-        aria-current={active === "pull-requests" ? "page" : undefined}
-      >
-        <GitPullRequest size={15} /> Pull Requests
-      </Link>
-      <Link
-        href={`${base}/ai`}
-        className="project-subnav-link"
-        aria-current={active === "ai" ? "page" : undefined}
-      >
-        <Bot size={15} /> AI Agents
-      </Link>
-      <Link
-        href={`${base}/ide`}
-        className="project-subnav-link"
-        aria-current={active === "ide" ? "page" : undefined}
-      >
-        <Code2 size={15} /> IDE
-      </Link>
-      <Link
-        href={`${base}/analytics`}
-        className="project-subnav-link"
-        aria-current={active === "analytics" ? "page" : undefined}
-      >
-        <BarChart3 size={15} /> Analytics
-      </Link>
-      {canManageProject && (
-        <Link
-          href={`${base}/manage`}
-          className="project-subnav-link"
-          aria-current={active === "manage" ? "page" : undefined}
-        >
-          <ShieldCheck size={15} /> Management
-        </Link>
-      )}
+      {items
+        .filter((item) => item.visible)
+        .map(({ key, href, label, Icon }) => (
+          <PendingLink
+            key={key}
+            href={href}
+            className="project-subnav-link"
+            aria-current={active === key ? "page" : undefined}
+          >
+            <Icon size={15} /> {label}
+          </PendingLink>
+        ))}
     </nav>
   );
 }

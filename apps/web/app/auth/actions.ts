@@ -1,13 +1,26 @@
 "use server";
 import { AuthError, CredentialsSignin } from "next-auth";
 import { cookies } from "next/headers";
-import { redirect } from "next/navigation";
+import { RedirectType, redirect } from "next/navigation";
 import { getDatabase } from "@devcollab/database";
 import { signIn, signOut } from "@/auth";
 import { authSettings } from "@/lib/server/auth-settings";
 import { normalizeEmail, validPassword } from "@/lib/auth-input";
 import { allowAttempt, hashPassword } from "@/lib/server/passwords";
 import { safeInvitePath } from "@/lib/server/session";
+import { WELCOME_SEEN_COOKIE } from "@/lib/welcome";
+
+function safePostAuthTarget(rawUrl: string | undefined, fallback: string): string {
+  if (!rawUrl) return fallback;
+  try {
+    const parsed = new URL(rawUrl, "http://devcollab.local");
+    const relative = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    if (relative.startsWith("/") && !relative.startsWith("//")) return relative;
+  } catch {
+    // Fall back to the validated internal redirect target when URL parsing fails.
+  }
+  return fallback;
+}
 
 export type Feedback = { message: string; email: string; name: string };
 export async function registerAccount(_previous: Feedback, data: FormData) {
@@ -39,6 +52,8 @@ async function submitAuth(signup: boolean, data: FormData): Promise<Feedback> {
       await getDatabase().user.create({ data: { email, name, passwordHash: await hashPassword(password) }, select: { id: true } });
       created = true;
     }
+    const cookieStore = await cookies();
+    cookieStore.delete(WELCOME_SEEN_COOKIE);
     destination = await signIn("credentials", { email, password, redirect: false, redirectTo: redirectTarget });
   } catch (error) {
     if (created) return fail("Your account was created. Open Sign In to continue.");
@@ -47,10 +62,12 @@ async function submitAuth(signup: boolean, data: FormData): Promise<Feedback> {
       return fail("Unable to register this email. Try signing in with your original method.");
     return fail("Authentication is temporarily unavailable. Please try again.");
   }
-  redirect(destination);
+  redirect(safePostAuthTarget(destination, redirectTarget), RedirectType.replace);
 }
 export async function startOAuth(provider: "google" | "github", data?: FormData) {
   if (!["google","github"].includes(provider) || !authSettings()[provider]) redirect("/auth/sign-in?error=Configuration");
+  const cookieStore = await cookies();
+  cookieStore.delete(WELCOME_SEEN_COOKIE);
   const nextInvite = safeInvitePath(data?.get("callbackUrl"));
   const redirectTarget = nextInvite ? `/welcome?next=${encodeURIComponent(nextInvite)}` : "/welcome";
   try { await signIn(provider, { redirectTo: redirectTarget }); }
@@ -62,6 +79,7 @@ export async function startOAuth(provider: "google" | "github", data?: FormData)
 export async function logout(data?: FormData) {
   const cookieStore = await cookies();
   cookieStore.delete("devcollab.active.org");
+  cookieStore.delete(WELCOME_SEEN_COOKIE);
   const nextInvite = safeInvitePath(data?.get("callbackUrl"));
   const redirectTo = nextInvite
     ? `/auth/sign-in?callbackUrl=${encodeURIComponent(nextInvite)}`

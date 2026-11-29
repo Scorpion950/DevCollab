@@ -5,10 +5,10 @@
   "scripts": {
     "sync-monaco": "node scripts/sync-monaco.mjs",
     "predev": "node scripts/sync-monaco.mjs",
-    "dev": "next dev --webpack",
+    "dev": "next dev",
     "prebuild": "node scripts/sync-monaco.mjs",
     "build": "next build",
-    "start": "next start",
+    "start": "next start --keepAliveTimeout 65000",
     "typecheck": "next typegen && tsc --noEmit",
     "lint": "eslint ."
   },

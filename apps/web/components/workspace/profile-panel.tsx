@@ -1,11 +1,11 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import Link from "next/link";
 import { ArrowRightLeft, Building2, CircleAlert, LogOut, Moon, Plus, Sun } from "lucide-react";
 import type { OrganizationSummary, UserSummary } from "@devcollab/shared";
 import { leaveOrganizationAction, switchOrganizationAction, type ActionState } from "@/app/app/actions";
 import { Button } from "@/components/ui/button";
+import { PendingLink } from "@/components/ui/pending-link";
 import { useWorkspaceTheme } from "@/components/workspace-theme/workspace-theme";
 import { ConfirmDialog } from "./confirm-dialog";
 
@@ -21,13 +21,19 @@ export function ProfilePanel({
   const { theme, toggleTheme } = useWorkspaceTheme();
   const [feedback, setFeedback] = useState<ActionState | null>(null);
   const [leaveTarget, setLeaveTarget] = useState<OrganizationSummary | null>(null);
+  const [switchingOrgId, setSwitchingOrgId] = useState<string | null>(null);
   const [busy, startTransition] = useTransition();
 
   function handleSwitch(orgId: string) {
     setFeedback(null);
+    setSwitchingOrgId(orgId);
     startTransition(async () => {
-      const res = await switchOrganizationAction(orgId);
-      if (res?.error) setFeedback(res);
+      try {
+        const res = await switchOrganizationAction(orgId);
+        if (res?.error) setFeedback(res);
+      } finally {
+        setSwitchingOrgId(null);
+      }
     });
   }
 
@@ -55,9 +61,9 @@ export function ProfilePanel({
         </div>
 
         <Button asChild size="compact">
-          <Link href="/app/organizations/new">
+          <PendingLink href="/app/organizations/new">
             <Plus size={15} /> Create organization
-          </Link>
+          </PendingLink>
         </Button>
       </header>
 
@@ -83,7 +89,7 @@ export function ProfilePanel({
               <h3>No organization memberships yet</h3>
               <p>Create your first organization or open a team invitation link to get started.</p>
               <Button asChild size="compact">
-                <Link href="/app/organizations/new">Create organization</Link>
+                <PendingLink href="/app/organizations/new">Create organization</PendingLink>
               </Button>
             </div>
           ) : (
@@ -121,9 +127,16 @@ export function ProfilePanel({
                           variant="secondary"
                           size="compact"
                           disabled={busy}
+                          aria-busy={busy && switchingOrgId === org.id}
                           onClick={() => handleSwitch(org.id)}
                         >
-                          <ArrowRightLeft size={13} /> Switch
+                          <ArrowRightLeft size={13} />
+                          <span
+                            className="pending-dot"
+                            data-pending={busy && switchingOrgId === org.id ? "true" : undefined}
+                            aria-hidden="true"
+                          />
+                          {busy && switchingOrgId === org.id ? "Switching…" : "Switch"}
                         </Button>
                       )}
                       <button

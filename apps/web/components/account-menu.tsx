@@ -1,10 +1,28 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Link from "next/link";
+import { useFormStatus } from "react-dom";
 import { ChevronDown, LogOut, SunMoon, UserRound } from "lucide-react";
 import { logout } from "@/app/auth/actions";
+import {
+  SIGNING_OUT_STORAGE_KEY,
+  WELCOME_STORAGE_KEY,
+  removeSessionFlag,
+  setSessionFlag,
+} from "@/lib/welcome";
+import { FormPendingDot, PendingLink } from "./ui/pending-link";
 import { useWorkspaceTheme } from "./workspace-theme/workspace-theme";
+
+function SignOutMenuButton() {
+  const { pending } = useFormStatus();
+  return (
+    <button type="submit" disabled={pending} aria-busy={pending}>
+      <LogOut size={16} />
+      {pending ? "Signing out…" : "Sign out"}
+      <FormPendingDot />
+    </button>
+  );
+}
 
 export function AccountMenu({
   name,
@@ -62,10 +80,10 @@ export function AccountMenu({
           <strong>{name}</strong>
           <p>{email}</p>
         </div>
-        <Link href="/app/profile" onClick={closeMenu}>
+        <PendingLink href="/app/profile" onClick={closeMenu}>
           <UserRound size={16} />
           Profile &amp; organizations
-        </Link>
+        </PendingLink>
         <button
           type="button"
           onClick={() => {
@@ -76,11 +94,14 @@ export function AccountMenu({
           <SunMoon size={16} />
           Use {theme === "dark" ? "warm light" : "dark"} theme
         </button>
-        <form action={logout}>
-          <button type="submit">
-            <LogOut size={16} />
-            Sign out
-          </button>
+        <form
+          action={logout}
+          onSubmit={() => {
+            setSessionFlag(SIGNING_OUT_STORAGE_KEY, "1");
+            removeSessionFlag(WELCOME_STORAGE_KEY);
+          }}
+        >
+          <SignOutMenuButton />
         </form>
       </div>
     </details>

@@ -62,21 +62,40 @@ async function performApiFetch<T>(
     };
   }
 
-  let response: Response;
-  try {
-    response = await fetch(`${base}${path.startsWith("/") ? path : `/${path}`}`, {
-      method: init.method ?? "GET",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/json",
-        ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}),
-      },
-      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
-      cache: "no-store",
-      redirect: "error",
-      signal: AbortSignal.timeout(25_000),
-    });
-  } catch {
+  const method = (init.method ?? "GET").toUpperCase();
+  const url = `${base}${path.startsWith("/") ? path : `/${path}`}`;
+  const requestInit: RequestInit = {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+      ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}),
+    },
+    body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+    cache: "no-store",
+    redirect: "error",
+  };
+
+  let response: Response | null = null;
+  let failureCode = "FETCH_FAILED";
+  const signal = AbortSignal.timeout(25_000);
+  const maxAttempts = method === "GET" ? 2 : 1;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      response = await fetch(url, {
+        ...requestInit,
+        signal,
+      });
+      break;
+    } catch (error) {
+      const cause = error instanceof Error ? error.cause : undefined;
+      failureCode = cause && typeof cause === "object" && "code" in cause
+        ? String(cause.code) : "FETCH_FAILED";
+      if (signal.aborted || !["ECONNRESET", "UND_ERR_SOCKET"].includes(failureCode)) break;
+    }
+  }
+  if (!response) {
+    console.error("[backend] API request failed:", method, failureCode);
     return {
       ok: false,
       status: 503,

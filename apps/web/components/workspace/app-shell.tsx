@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useRef, useState, useTransition, type ReactNode } from "react";
-import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   Building2,
@@ -26,6 +25,7 @@ import type { ManagedProjectRef, OrganizationSummary, UserSummary } from "@devco
 import { switchOrganizationAction } from "@/app/app/actions";
 import { AccountMenu } from "@/components/account-menu";
 import { Wordmark } from "@/components/brand";
+import { PendingLink } from "@/components/ui/pending-link";
 import { useWorkspaceTheme } from "@/components/workspace-theme/workspace-theme";
 
 function formatRoleLabel(role: OrganizationSummary["role"]) {
@@ -211,6 +211,7 @@ export function AppShell({
             className="org-switcher-trigger"
             aria-expanded={switcherOpen}
             aria-haspopup="menu"
+            aria-busy={isSwitching}
             disabled={isSwitching}
             onClick={() => setSwitcherOpen((prev) => !prev)}
           >
@@ -253,7 +254,7 @@ export function AppShell({
                 </button>
               ))}
               {organizations.length > 0 && <div className="org-switcher-divider" />}
-              <Link
+              <PendingLink
                 href="/app/organizations/new"
                 role="menuitem"
                 className="org-switcher-item"
@@ -266,7 +267,7 @@ export function AppShell({
                   <Plus size={15} />
                   Create organization
                 </span>
-              </Link>
+              </PendingLink>
             </div>
           )}
         </div>
@@ -283,7 +284,7 @@ export function AppShell({
           </p>
 
           {!activeOrganization ? (
-            <Link
+            <PendingLink
               href="/app"
               className="sidebar-link"
               aria-current={isActive("/app") ? "page" : undefined}
@@ -291,10 +292,10 @@ export function AppShell({
             >
               <Building2 size={17} />
               Setup organization
-            </Link>
+            </PendingLink>
           ) : (
             <>
-              <Link
+              <PendingLink
                 href="/app"
                 className="sidebar-link"
                 aria-current={isActive("/app") ? "page" : undefined}
@@ -302,8 +303,8 @@ export function AppShell({
               >
                 <LayoutDashboard size={17} />
                 {isOrgAdmin ? "Overview" : "Workspace"}
-              </Link>
-              <Link
+              </PendingLink>
+              <PendingLink
                 href="/app/projects"
                 className="sidebar-link"
                 aria-current={isActive("/app/projects") ? "page" : undefined}
@@ -311,8 +312,8 @@ export function AppShell({
               >
                 <FolderGit2 size={17} />
                 Projects
-              </Link>
-              <Link
+              </PendingLink>
+              <PendingLink
                 href="/app/tasks"
                 className="sidebar-link"
                 aria-current={isActive("/app/tasks") ? "page" : undefined}
@@ -320,10 +321,10 @@ export function AppShell({
               >
                 <ListTodo size={17} />
                 My Tasks
-              </Link>
+              </PendingLink>
               {isOrgAdmin && (
                 <>
-                  <Link
+                  <PendingLink
                     href="/app/analytics"
                     className="sidebar-link"
                     aria-current={isActive("/app/analytics") ? "page" : undefined}
@@ -331,8 +332,8 @@ export function AppShell({
                   >
                     <BarChart3 size={17} />
                     Analytics
-                  </Link>
-                  <Link
+                  </PendingLink>
+                  <PendingLink
                     href="/app/members"
                     className="sidebar-link"
                     aria-current={isActive("/app/members") ? "page" : undefined}
@@ -340,8 +341,8 @@ export function AppShell({
                   >
                     <UsersRound size={17} />
                     Members
-                  </Link>
-                  <Link
+                  </PendingLink>
+                  <PendingLink
                     href="/app/invitations"
                     className="sidebar-link"
                     aria-current={isActive("/app/invitations") ? "page" : undefined}
@@ -349,8 +350,8 @@ export function AppShell({
                   >
                     <MailPlus size={17} />
                     Invitations
-                  </Link>
-                  <Link
+                  </PendingLink>
+                  <PendingLink
                     href="/app/settings"
                     className="sidebar-link"
                     aria-current={isActive("/app/settings") ? "page" : undefined}
@@ -358,7 +359,7 @@ export function AppShell({
                   >
                     <Settings size={17} />
                     Organization settings
-                  </Link>
+                  </PendingLink>
                 </>
               )}
             </>
@@ -371,7 +372,7 @@ export function AppShell({
             {managedProjects.slice(0, 5).map((project) => {
               const href = `/app/projects/${project.id}/manage`;
               return (
-                <Link
+                <PendingLink
                   key={project.id}
                   href={href}
                   className="sidebar-link"
@@ -383,7 +384,7 @@ export function AppShell({
                     {project.name}
                   </span>
                   <span className="sidebar-link-key">{project.key}</span>
-                </Link>
+                </PendingLink>
               );
             })}
           </nav>
@@ -391,7 +392,7 @@ export function AppShell({
 
         <nav className="sidebar-section" aria-label="Account">
           <p className="sidebar-heading">Account</p>
-          <Link
+          <PendingLink
             href="/app/profile"
             className="sidebar-link"
             aria-current={isActive("/app/profile") ? "page" : undefined}
@@ -399,7 +400,7 @@ export function AppShell({
           >
             <UserRound size={17} />
             Profile
-          </Link>
+          </PendingLink>
         </nav>
 
         <div className="sidebar-footer">
@@ -434,7 +435,7 @@ export function AppShell({
                   <span key={`${crumb.label}-${index}`} className="inline-actions" style={{ gap: ".4rem" }}>
                     {index > 0 && <span aria-hidden="true">/</span>}
                     {crumb.href && !isLast ? (
-                      <Link href={crumb.href}>{crumb.label}</Link>
+                      <PendingLink href={crumb.href}>{crumb.label}</PendingLink>
                     ) : (
                       <span aria-current={isLast ? "page" : undefined}>{crumb.label}</span>
                     )}

@@ -1,8 +1,9 @@
 "use client";
 
-import Link from "next/link";
+import { useTransition } from "react";
 import { AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { PendingLink } from "@/components/ui/pending-link";
 
 export default function WorkspaceRouteError({
   reset,
@@ -10,6 +11,8 @@ export default function WorkspaceRouteError({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  const [retrying, startRetry] = useTransition();
+
   return (
     <section className="empty-panel" role="alert">
       <AlertTriangle size={24} aria-hidden="true" />
@@ -19,11 +22,21 @@ export default function WorkspaceRouteError({
         your workspace overview.
       </p>
       <div className="inline-actions">
-        <Button type="button" size="compact" onClick={() => reset()}>
-          Try again
+        <Button
+          type="button"
+          size="compact"
+          disabled={retrying}
+          aria-busy={retrying}
+          onClick={() => startRetry(() => reset())}
+        >
+          <span className="pending-dot" data-pending={retrying ? "true" : undefined} aria-hidden="true" />
+          {retrying ? "Retrying…" : "Try again"}
         </Button>
         <Button asChild variant="secondary" size="compact">
-          <Link href="/app">Workspace overview</Link>
+          <PendingLink href="/app">Workspace overview</PendingLink>
+        </Button>
+        <Button asChild variant="secondary" size="compact">
+          <PendingLink href="/auth/sign-in">Sign in again</PendingLink>
         </Button>
       </div>
     </section>

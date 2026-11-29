@@ -67,6 +67,29 @@ svg { flex-shrink: 0; }
 .empty-state { padding: 2rem; border: 1px dashed var(--strong-border); color: var(--muted-foreground); text-align: center; }
 .skeleton { border-radius: var(--radius); background: var(--surface); animation: pulse 1.5s ease-in-out infinite alternate; }
 @keyframes pulse { to { opacity: .55; } }
+.pending-status { display: inline-flex; align-items: center; gap: .5rem; }
+.pending-dot {
+  display: inline-block;
+  width: 0;
+  height: .42rem;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0;
+  overflow: hidden;
+  transition: width .16s ease, opacity .16s ease, margin .16s ease;
+}
+.pending-dot[data-pending="true"] {
+  width: .42rem;
+  opacity: .92;
+  animation: pulse .7s ease-in-out infinite alternate;
+}
+.pending-link:has(> .pending-dot[data-pending="true"]),
+.button[aria-busy="true"],
+.button:has(.pending-dot[data-pending="true"]) {
+  opacity: .84;
+  cursor: progress;
+}
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
 .hero { display: grid; grid-template-columns: 1.03fr 1fr; align-items: center; gap: 3.3%; padding-block: clamp(2.65rem, 4.2vw, 4.35rem); }
 .hero-copy { position: relative; z-index: 1; }

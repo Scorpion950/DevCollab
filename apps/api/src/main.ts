@@ -1,5 +1,6 @@
 import "reflect-metadata";
 import { randomUUID } from "node:crypto";
+import type { Server } from "node:http";
 import { Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { NestFactory } from "@nestjs/core";
@@ -56,6 +57,9 @@ async function bootstrap() {
   app.setGlobalPrefix("api");
   app.enableCors({ origin: origins, methods: ["GET", "HEAD", "OPTIONS"] });
   app.enableShutdownHooks();
+  const server: Server = app.getHttpServer();
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
   await app.listen(port);
 }
 

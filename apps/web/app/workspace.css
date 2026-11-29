@@ -1,12 +1,17 @@
 .workspace-entry, .welcome-screen { min-height: 100svh; }
-.welcome-screen { display: grid; place-items: center; align-content: center; text-align: center; gap: 2rem; padding: 1.5rem; cursor: pointer; user-select: none; outline-offset: -8px; }
-.welcome-copy { animation: welcome-out .28s ease-in 1.98s both; }
+.welcome-screen { display: grid; place-items: center; align-content: center; text-align: center; gap: 1.5rem; padding: 1.5rem; cursor: pointer; user-select: none; outline-offset: -8px; }
+.welcome-copy { transition: opacity .24s ease-out; }
+.welcome-copy[data-state="navigating"] { opacity: .82; }
 .welcome-copy svg { width: 3.8rem; margin: auto; color: var(--citron); animation: welcome-in .3s ease-out both; }
-.welcome-copy h1 { font: 550 clamp(2.7rem, 6vw, 6.5rem)/1.05 var(--heading-font); letter-spacing: -.07em; overflow-wrap: anywhere; margin: 1rem 0 2rem; }
+.welcome-copy h1 { font: 550 clamp(2.7rem, 6vw, 6.5rem)/1.05 var(--heading-font); letter-spacing: -.07em; overflow-wrap: anywhere; margin: 1rem 0 1.75rem; }
 .welcome-copy h1, .welcome-copy p { animation: welcome-in .4s ease-out .24s both; }
 .welcome-copy em { font-style: normal; color: var(--citron); }
+.welcome-status { min-height: 1.75rem; color: var(--muted); font-size: .92rem; animation: welcome-in .2s ease-out both; cursor: default; }
+.welcome-recovery { display: grid; gap: .75rem; justify-items: center; margin-top: .25rem; }
+.welcome-recovery p { margin: 0; color: var(--muted); font-size: .9rem; }
+.welcome-retry-btn { background: var(--citron); color: #161813; border: 0; border-radius: .6rem; padding: .5rem .95rem; font: 600 .88rem/1 var(--body-font); cursor: pointer; }
+.welcome-signin-link { color: var(--ink); text-decoration: underline; text-underline-offset: 4px; font-size: .88rem; padding: .45rem .6rem; }
 @keyframes welcome-in { from { opacity: 0; transform: translateY(.4rem); } to { opacity: 1; transform: none; } }
-@keyframes welcome-out { from { opacity: 1; } to { opacity: 0; } }
 
 /* Authenticated Workspace Shell */
 .app-shell {
@@ -173,6 +178,9 @@
   border-color: var(--border);
   color: var(--accent-ink);
   font-weight: 600;
+}
+.sidebar-link > .pending-dot {
+  margin-left: auto;
 }
 
 .sidebar-link-key {

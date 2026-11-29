@@ -1,10 +1,11 @@
 "use client";
-import Link from "next/link";
-import { useActionState, useState } from "react";
+import { useActionState, useEffect, useState } from "react";
 import { useFormStatus } from "react-dom";
 import { Eye, EyeOff, CircleAlert } from "lucide-react";
 import { Button } from "./ui/button";
+import { FormPendingDot, PendingLink } from "./ui/pending-link";
 import { loginWithPassword, registerAccount, startOAuth } from "@/app/auth/actions";
+import { SIGNING_OUT_STORAGE_KEY, removeSessionFlag } from "@/lib/welcome";
 
 function PasswordField({ confirm=false, signup }: { confirm?:boolean; signup:boolean }) {
   const [visible,setVisible]=useState(false);
@@ -19,7 +20,8 @@ function PasswordField({ confirm=false, signup }: { confirm?:boolean; signup:boo
 
 function ProviderButton({ provider, enabled }: { provider:string; enabled:boolean }) {
   const {pending}=useFormStatus();
-  return <Button variant="secondary" disabled={!enabled || pending}>
+  return <Button variant="secondary" disabled={!enabled || pending} aria-busy={pending}>
+    <FormPendingDot />
     {pending?"Connecting…":(enabled?"Continue with "+provider:provider+" · Not configured")}
   </Button>;
 }
@@ -36,6 +38,9 @@ export function AuthPanel({
   callbackUrl?: string | null;
 }) {
   const [state, action, pending] = useActionState(signup ? registerAccount : loginWithPassword,{message:"",email:"",name:""});
+  useEffect(() => {
+    removeSessionFlag(SIGNING_OUT_STORAGE_KEY);
+  }, []);
   const message = state.message || initialMessage;
   const switchHref = (signup ? "/auth/sign-in" : "/auth/sign-up") + (callbackUrl ? `?callbackUrl=${encodeURIComponent(callbackUrl)}` : "");
   return <section className="access-form" aria-labelledby="access-title">
@@ -49,11 +54,14 @@ export function AuthPanel({
       <PasswordField signup={signup}/>
       {signup&&<><p id="password-policy" className="form-hint">Use 12–128 characters.</p><PasswordField confirm signup/></>}
       <div aria-live="polite">{message&&<p className="form-error"><CircleAlert size={16}/>{message}</p>}</div>
-      <Button disabled={!settings.ready || pending}>{pending?(signup?"Creating account…":"Signing in…"):(signup?"Create Account":"Sign In")}</Button>
+      <Button disabled={!settings.ready || pending} aria-busy={pending}>
+        <FormPendingDot active={pending} />
+        {pending?(signup?"Creating account…":"Signing in…"):(signup?"Create Account":"Sign In")}
+      </Button>
     </form><div className="access-divider">or</div>
     <div className="access-providers">{(["google","github"] as const).map(provider=><form key={provider} action={startOAuth.bind(null,provider)}>
       {callbackUrl && <input type="hidden" name="callbackUrl" value={callbackUrl} />}
       <ProviderButton provider={provider==="google"?"Google":"GitHub"} enabled={settings[provider]}/></form>)}</div>
-    <p className="access-switch">{signup?"Already have an account?":"Don't have an account?"} <Link href={switchHref}>{signup?"Sign In":"Sign Up"}</Link></p>
+    <p className="access-switch">{signup?"Already have an account?":"Don't have an account?"} <PendingLink href={switchHref}>{signup?"Sign In":"Sign Up"}</PendingLink></p>
   </section>;
 }

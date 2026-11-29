@@ -21,13 +21,17 @@ export interface ActionState {
   invitedRole?: OrganizationRole;
 }
 
-function setActiveOrgCookie(cookieStore: Awaited<ReturnType<typeof cookies>>, orgId: string) {
+function setActiveOrgCookie(
+  cookieStore: Awaited<ReturnType<typeof cookies>>,
+  orgId: string,
+) {
+  const localHttp = /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?\/?$/i.test(process.env.AUTH_URL ?? "");
   cookieStore.set(ACTIVE_ORG_COOKIE, orgId, {
     httpOnly: true,
     sameSite: "lax",
     path: "/",
     maxAge: 60 * 60 * 24 * 30,
-    secure: process.env.NODE_ENV === "production",
+    secure: process.env.NODE_ENV === "production" && !localHttp,
   });
 }
 

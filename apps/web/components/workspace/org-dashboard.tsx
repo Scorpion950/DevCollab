@@ -1,7 +1,7 @@
-import Link from "next/link";
 import { ArrowRight, Columns3, FolderGit2, FolderPlus, MailPlus, ShieldCheck, UsersRound } from "lucide-react";
 import type { OrganizationDashboardDto } from "@devcollab/shared";
 import { Button } from "@/components/ui/button";
+import { PendingLink } from "@/components/ui/pending-link";
 
 function formatDate(iso: string) {
   return new Date(iso).toLocaleDateString("en-US", {
@@ -37,16 +37,16 @@ export function OrganizationDashboard({ data }: { data: OrganizationDashboardDto
 
         <div className="page-actions">
           <Button asChild variant="secondary" size="compact">
-            <Link href="/app/invitations">
+            <PendingLink href="/app/invitations">
               <MailPlus size={15} />
               Invite Member
-            </Link>
+            </PendingLink>
           </Button>
           <Button asChild size="compact">
-            <Link href="/app/projects?create=1">
+            <PendingLink href="/app/projects?create=1">
               <FolderPlus size={15} />
               New Project
-            </Link>
+            </PendingLink>
           </Button>
         </div>
       </header>
@@ -78,9 +78,9 @@ export function OrganizationDashboard({ data }: { data: OrganizationDashboardDto
         <section className="app-card" aria-labelledby="org-projects-heading">
           <div className="app-card-header">
             <h2 id="org-projects-heading">Projects</h2>
-            <Link href="/app/projects" className="badge">
+            <PendingLink href="/app/projects" className="badge">
               View all ({projects.length})
-            </Link>
+            </PendingLink>
           </div>
 
           {projects.length === 0 ? (
@@ -89,7 +89,7 @@ export function OrganizationDashboard({ data }: { data: OrganizationDashboardDto
               <h3>No projects yet</h3>
               <p>Create your first project to organize engineering work and assign project managers.</p>
               <Button asChild size="compact">
-                <Link href="/app/projects?create=1">Create your first project</Link>
+                <PendingLink href="/app/projects?create=1">Create your first project</PendingLink>
               </Button>
             </div>
           ) : (
@@ -110,9 +110,9 @@ export function OrganizationDashboard({ data }: { data: OrganizationDashboardDto
                   <div style={{ minWidth: 0 }}>
                     <div className="inline-actions" style={{ gap: ".5rem" }}>
                       <span className="project-key">{project.key}</span>
-                      <Link href={`/app/projects/${project.id}`} style={{ fontWeight: 600 }}>
+                      <PendingLink href={`/app/projects/${project.id}`} style={{ fontWeight: 600 }}>
                         {project.name}
-                      </Link>
+                      </PendingLink>
                       <span className={`badge ${project.status === "ACTIVE" ? "badge-accent" : "badge-warm"}`}>
                         {project.status}
                       </span>
@@ -125,17 +125,17 @@ export function OrganizationDashboard({ data }: { data: OrganizationDashboardDto
                   </div>
                   <div className="inline-actions">
                     <Button asChild variant="secondary" size="compact">
-                      <Link href={`/app/projects/${project.id}`}>Overview</Link>
+                      <PendingLink href={`/app/projects/${project.id}`}>Overview</PendingLink>
                     </Button>
                     <Button asChild variant="secondary" size="compact">
-                      <Link href={`/app/projects/${project.id}/tasks`}>
+                      <PendingLink href={`/app/projects/${project.id}/tasks`}>
                         <Columns3 size={14} /> Board
-                      </Link>
+                      </PendingLink>
                     </Button>
                     <Button asChild size="compact">
-                      <Link href={`/app/projects/${project.id}/manage`}>
+                      <PendingLink href={`/app/projects/${project.id}/manage`}>
                         <ShieldCheck size={14} /> Manage
-                      </Link>
+                      </PendingLink>
                     </Button>
                   </div>
                 </article>
@@ -148,9 +148,9 @@ export function OrganizationDashboard({ data }: { data: OrganizationDashboardDto
           <section className="app-card" aria-labelledby="org-members-heading">
             <div className="app-card-header">
               <h2 id="org-members-heading">Team summary</h2>
-              <Link href="/app/members" className="badge">
+              <PendingLink href="/app/members" className="badge">
                 Manage <ArrowRight size={12} />
-              </Link>
+              </PendingLink>
             </div>
             <div className="form-stack" style={{ gap: ".7rem" }}>
               {members.slice(0, 5).map((member) => (
@@ -179,9 +179,9 @@ export function OrganizationDashboard({ data }: { data: OrganizationDashboardDto
               ))}
             </div>
             <div style={{ marginTop: "1rem", paddingTop: ".85rem", borderTop: "1px solid var(--border)" }}>
-              <Link href="/app/members" className="inline-actions" style={{ fontSize: ".88rem", color: "var(--accent-ink)" }}>
+              <PendingLink href="/app/members" className="inline-actions" style={{ fontSize: ".88rem", color: "var(--accent-ink)" }}>
                 <UsersRound size={15} /> Open full member directory
-              </Link>
+              </PendingLink>
             </div>
           </section>
 

@@ -1,7 +1,7 @@
-import Link from "next/link";
 import { Columns3, FolderGit2, Layers3, ListTodo, ShieldCheck, UserRound } from "lucide-react";
 import type { OrganizationSummary, ProjectSummaryDto, UserSummary } from "@devcollab/shared";
 import { Button } from "@/components/ui/button";
+import { PendingLink } from "@/components/ui/pending-link";
 
 export function DeveloperWorkspace({
   user,
@@ -32,22 +32,22 @@ export function DeveloperWorkspace({
 
         <div className="page-actions">
           <Button asChild variant="secondary" size="compact">
-            <Link href="/app/tasks">
+            <PendingLink href="/app/tasks">
               <ListTodo size={15} />
               My Tasks
-            </Link>
+            </PendingLink>
           </Button>
           <Button asChild variant="secondary" size="compact">
-            <Link href="/app/profile">
+            <PendingLink href="/app/profile">
               <UserRound size={15} />
               Profile
-            </Link>
+            </PendingLink>
           </Button>
           <Button asChild size="compact">
-            <Link href="/app/projects">
+            <PendingLink href="/app/projects">
               <FolderGit2 size={15} />
               Browse Projects
-            </Link>
+            </PendingLink>
           </Button>
         </div>
       </header>
@@ -72,9 +72,9 @@ export function DeveloperWorkspace({
       <section className="app-card" aria-labelledby="dev-projects-heading">
         <div className="app-card-header">
           <h2 id="dev-projects-heading">Accessible projects</h2>
-          <Link href="/app/projects" className="badge">
+          <PendingLink href="/app/projects" className="badge">
             All projects ({projects.length})
-          </Link>
+          </PendingLink>
         </div>
 
         {activeProjects.length === 0 ? (
@@ -110,19 +110,19 @@ export function DeveloperWorkspace({
                 <div className="project-card-foot">
                   <div className="inline-actions" style={{ gap: ".45rem" }}>
                     <Button asChild variant="secondary" size="compact">
-                      <Link href={`/app/projects/${project.id}`}>Overview</Link>
+                      <PendingLink href={`/app/projects/${project.id}`}>Overview</PendingLink>
                     </Button>
                     <Button asChild variant="secondary" size="compact">
-                      <Link href={`/app/projects/${project.id}/tasks`}>
+                      <PendingLink href={`/app/projects/${project.id}/tasks`}>
                         <Columns3 size={14} /> Board
-                      </Link>
+                      </PendingLink>
                     </Button>
                   </div>
                   {project.canManageProject && (
                     <Button asChild size="compact">
-                      <Link href={`/app/projects/${project.id}/manage`}>
+                      <PendingLink href={`/app/projects/${project.id}/manage`}>
                         <ShieldCheck size={14} /> Management
-                      </Link>
+                      </PendingLink>
                     </Button>
                   )}
                 </div>

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import process from "node:process";
 import { test } from "node:test";
 
 const { AbortSignal, fetch, FormData, URL } = globalThis;
-const web = "http://localhost:3000";
-const api = "http://localhost:4000/api";
+const web = process.env.E2E_WEB_URL || "http://localhost:3000";
+const api = process.env.E2E_API_URL || "http://localhost:4000/api";
 
 test("services are reachable and /dev/health matches runtime mode", async () => {
   const [home, health, ready, diagnostic] = await Promise.all([
