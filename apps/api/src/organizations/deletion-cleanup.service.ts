@@ -1,16 +1,26 @@
-import { Injectable, type OnModuleDestroy, type OnModuleInit } from "@nestjs/common";
+import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from "@nestjs/common";
 import { DatabaseService } from "../database/database.service";
 
 @Injectable()
 export class DeletionCleanupService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(DeletionCleanupService.name);
   private timer: ReturnType<typeof setInterval> | null = null;
 
   constructor(private readonly db: DatabaseService) {}
 
   onModuleInit() {
     if (process.env.NODE_ENV === "test") return;
-    void this.runCleanup();
-    this.timer = setInterval(() => void this.runCleanup(), 15 * 60 * 1000);
+    const executeCleanup = () => {
+      void this.runCleanup().catch((error: unknown) => {
+        this.logger.error(
+          `Scheduled organization deletion cleanup failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      });
+    };
+    executeCleanup();
+    this.timer = setInterval(executeCleanup, 15 * 60 * 1000);
   }
 
   onModuleDestroy() {
