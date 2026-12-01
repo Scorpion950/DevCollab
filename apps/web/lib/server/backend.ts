@@ -48,6 +48,23 @@ export async function signServiceAssertion(): Promise<string | null> {
     .sign(key);
 }
 
+function extractFailureCode(error: unknown): string {
+  const cause = error instanceof Error ? error.cause : undefined;
+  if (cause && typeof cause === "object") {
+    if ("code" in cause && typeof cause.code === "string" && cause.code) {
+      return cause.code;
+    }
+    if ("errors" in cause && Array.isArray(cause.errors)) {
+      const nested = cause.errors.find(
+        (item): item is { code: string } =>
+          Boolean(item && typeof item === "object" && "code" in item && typeof item.code === "string"),
+      );
+      if (nested) return nested.code;
+    }
+  }
+  return "FETCH_FAILED";
+}
+
 async function performApiFetch<T>(
   path: string,
   token: string | null,
@@ -79,7 +96,7 @@ async function performApiFetch<T>(
   let response: Response | null = null;
   let failureCode = "FETCH_FAILED";
   const signal = AbortSignal.timeout(25_000);
-  const maxAttempts = method === "GET" ? 2 : 1;
+  const maxAttempts = method === "GET" ? 3 : 1;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
       response = await fetch(url, {
@@ -88,14 +105,16 @@ async function performApiFetch<T>(
       });
       break;
     } catch (error) {
-      const cause = error instanceof Error ? error.cause : undefined;
-      failureCode = cause && typeof cause === "object" && "code" in cause
-        ? String(cause.code) : "FETCH_FAILED";
-      if (signal.aborted || !["ECONNRESET", "UND_ERR_SOCKET"].includes(failureCode)) break;
+      failureCode = extractFailureCode(error);
+      const retryable = ["ECONNRESET", "UND_ERR_SOCKET", "ECONNREFUSED"].includes(failureCode);
+      if (signal.aborted || !retryable || attempt + 1 >= maxAttempts) break;
+      if (failureCode === "ECONNREFUSED") {
+        await new Promise((resolve) => setTimeout(resolve, 350 * (attempt + 1)));
+      }
     }
   }
   if (!response) {
-    console.error("[backend] API request failed:", method, failureCode);
+    console.warn("[backend] API request failed:", method, failureCode);
     return {
       ok: false,
       status: 503,
