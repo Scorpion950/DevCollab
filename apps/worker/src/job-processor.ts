@@ -249,7 +249,7 @@ export class AgentWorkerProcessor {
       this.deps.prisma.task.findUniqueOrThrow({ where: { id: claimed.taskId } }),
       this.deps.prisma.projectRepository.findFirst({
         where: {
-          id: claimed.projectRepositoryId ?? undefined,
+          id: claimed.projectRepositoryId ?? "missing-repository",
           organizationId: claimed.organizationId,
           projectId: claimed.projectId,
           status: "CONNECTED",
@@ -266,6 +266,10 @@ export class AgentWorkerProcessor {
     if (!repo || repo.installation.status !== "ACTIVE") {
       throw new Error("Connected GitHub repository or installation is no longer active.");
     }
+    const verifiedRepo = await github.getRepositoryById(repo.installation.githubInstallationId, repo.githubRepoId);
+    repo.owner = verifiedRepo.owner.login;
+    repo.name = verifiedRepo.name;
+
 
     const baseSha =
       claimed.baseCommitSha ||
@@ -428,7 +432,7 @@ export class AgentWorkerProcessor {
       this.deps.prisma.task.findUniqueOrThrow({ where: { id: claimed.taskId } }),
       this.deps.prisma.projectRepository.findFirst({
         where: {
-          id: claimed.projectRepositoryId ?? undefined,
+          id: claimed.projectRepositoryId ?? "missing-repository",
           organizationId: claimed.organizationId,
           projectId: claimed.projectId,
           status: "CONNECTED",
@@ -452,6 +456,10 @@ export class AgentWorkerProcessor {
     if (!repo || repo.installation.status !== "ACTIVE") {
       throw new Error("Connected GitHub repository or installation is no longer active.");
     }
+    const verifiedRepo = await github.getRepositoryById(repo.installation.githubInstallationId, repo.githubRepoId);
+    repo.owner = verifiedRepo.owner.login;
+    repo.name = verifiedRepo.name;
+
     if (!claimed.baseCommitSha) {
       throw new Error("Execution refused: run is missing baseCommitSha snapshot.");
     }

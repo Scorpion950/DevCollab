@@ -164,3 +164,11 @@ For end-to-end QA flows in the browser, see [`docs/MANUAL_TESTING_GUIDE.md`](doc
 - **Database (`packages/database`):** Managed Neon PostgreSQL (`DATABASE_URL` pooled runtime + `DIRECT_URL` migrations).
 
 Follow the complete production walkthrough in [`docs/DEPLOYMENT_CHECKLIST.md`](docs/DEPLOYMENT_CHECKLIST.md).
+
+## Project GitHub connections
+
+A platform administrator configures one GitHub App. Users authorize GitHub separately from their DevCollab login, then select an installation, repository and existing base branch entirely through the website. Each project has one optional primary repository; tasks work without one. Project setup saves before an external redirect, resumes the same project on return, and uses an idempotency key to prevent duplicate submissions. The final review confirms the repository connection and offers existing team assignments.
+
+Connections and historical repository identities live in PostgreSQL. AI runs and IDE workspaces use the selected base branch and a verified commit; replacing a connection requires confirmed disconnection first. Existing connection records remain intact after the additive migration. New selections require fresh GitHub user authorization even for previously linked installations.
+
+See [GitHub App setup and verification](docs/GITHUB_PROJECT_CONNECTIONS.md) for the one-time administrator settings, deployment URLs, security boundaries and manual acceptance checks. `DEVCOLLAB_SOURCE_REPOSITORY_URL` controls only the optional public marketing footer link (renamed from `GITHUB_REPOSITORY_URL`). No global repository variable selects a project repository. Existing real environment files are intentionally unchanged.

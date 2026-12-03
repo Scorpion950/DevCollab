@@ -15,6 +15,7 @@ export type { GitHubBinaryTransport, GitHubBranchPayload, GitHubFileContentPaylo
 
 export interface GitHubInstallationPayload {
   id: number;
+  app_id: number;
   account: {
     login: string;
     type: string;
@@ -146,7 +147,7 @@ export class GitHubAppClientService {
   }
 
   invalidateInstallationToken(githubInstallationId: string) {
-    this.tokenCache.delete(githubInstallationId);
+    for (const key of this.tokenCache.keys()) { if (key.startsWith(`${githubInstallationId}:`)) this.tokenCache.delete(key); }
   }
 
   createAppJwt(): string {
@@ -158,14 +159,17 @@ export class GitHubAppClientService {
     path: string,
     token: string,
     method: "GET" | "POST" = "GET",
+    body?: object,
   ): Promise<T> {
     const base = this.config.getApiBaseUrl();
     const url = `${base}${path.startsWith("/") ? path : `/${path}`}`;
     const response = await this.transport.request<T & { message?: string }>(url, {
       method,
+      body: body ? JSON.stringify(body) : undefined,
       headers: {
         Authorization: `Bearer ${token}`,
         Accept: "application/vnd.github+json",
+        "Content-Type": "application/json",
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "DevCollab-GitHubApp",
       },
@@ -178,14 +182,9 @@ export class GitHubAppClientService {
     const remaining = response.headers.get("x-ratelimit-remaining");
     const isRateLimited =
       response.status === 429 || (response.status === 403 && remaining === "0");
-    const msgFromApi =
-      response.json && typeof response.json === "object" && typeof response.json.message === "string"
-        ? response.json.message
-        : null;
-
     if (isRateLimited) {
       throw new GitHubApiError(
-        msgFromApi || "GitHub API rate limit reached. Please retry after reset.",
+        "GitHub API rate limit reached. Please retry after reset.",
         429,
         true,
         false,
@@ -199,7 +198,7 @@ export class GitHubAppClientService {
       response.status === 410
     ) {
       throw new GitHubApiError(
-        msgFromApi || "GitHub installation or repository access is unavailable or revoked.",
+        "GitHub installation or repository access is unavailable or revoked.",
         response.status,
         false,
         true,
@@ -207,16 +206,17 @@ export class GitHubAppClientService {
     }
 
     throw new GitHubApiError(
-      msgFromApi || `GitHub API returned status ${response.status}.`,
+      `GitHub API returned status ${response.status}.`,
       response.status >= 400 ? response.status : 502,
       false,
       false,
     );
   }
 
-  async getInstallationToken(githubInstallationId: string): Promise<string> {
+  async getInstallationToken(githubInstallationId: string, repository?: string, repositoryId?: string): Promise<string> {
+    const cacheKey = `${githubInstallationId}:${repositoryId ? `id:${repositoryId}` : repository ?? "*"}`;
     const now = Date.now();
-    const cached = this.tokenCache.get(githubInstallationId);
+    const cached = this.tokenCache.get(cacheKey);
     if (cached && cached.expiresAtMs - 90_000 > now) {
       return cached.token;
     }
@@ -233,17 +233,19 @@ export class GitHubAppClientService {
       `/app/installations/${encodeURIComponent(githubInstallationId)}/access_tokens`,
       jwt,
       "POST",
+      { ...(repositoryId ? { repository_ids: [Number(repositoryId)] } : repository ? { repositories: [repository] } : {}), permissions: { contents: "read", metadata: "read", pull_requests: "read" } },
     );
     const expiresAtMs = Number.isNaN(Date.parse(res.expires_at))
       ? now + 45 * 60_000
       : Date.parse(res.expires_at);
 
-    this.tokenCache.set(githubInstallationId, { token: res.token, expiresAtMs });
+    this.tokenCache.set(cacheKey, { token: res.token, expiresAtMs });
     return res.token;
   }
 
   private async requestAsInstallation<T>(githubInstallationId: string, path: string): Promise<T> {
-    const token = await this.getInstallationToken(githubInstallationId);
+    const repository = /^\/repos\/[^/]+\/([^/?]+)/.exec(path)?.[1];
+    const token = await this.getInstallationToken(githubInstallationId, repository ? decodeURIComponent(repository) : undefined);
     try {
       return await this.requestGitHub<T>(path, token, "GET");
     } catch (error) {
@@ -261,6 +263,44 @@ export class GitHubAppClientService {
       jwt,
       "GET",
     );
+  }
+
+  async exchangeUserCode(code: string, codeVerifier: string) {
+    const cfg = this.config.requireUserAuthorizationConfig();
+    const response = await this.transport.request<{ access_token?: string; expires_in?: number }>(
+      "https://github.com/login/oauth/access_token", {
+        method: "POST",
+        headers: { Accept: "application/json", "Content-Type": "application/json" },
+        body: JSON.stringify({ client_id: cfg.clientId, client_secret: cfg.clientSecret,
+          redirect_uri: cfg.callbackUrl, code, code_verifier: codeVerifier }),
+      });
+    if (response.status !== 200 || !response.json?.access_token) {
+      throw new GitHubApiError("GitHub authorization failed or expired. Please authorize again.", 401);
+    }
+    return { token: response.json.access_token, expiresIn: Math.min(response.json.expires_in || 28800, 28800) };
+  }
+
+  getAuthorizedUser(token: string) {
+    return this.requestGitHub<{ id: number }>("/user", token);
+  }
+
+  async listUserInstallations(token: string) {
+    const installations: GitHubInstallationPayload[] = [];
+    for (let page = 1; ; page++) {
+      const result = await this.requestGitHub<{ installations: GitHubInstallationPayload[] }>(`/user/installations?per_page=100&page=${page}`, token);
+      installations.push(...result.installations);
+      if (result.installations.length < 100) return installations;
+    }
+  }
+
+  listUserRepositories(token: string, installationId: string, page = 1) {
+    return this.requestGitHub<{ repositories: GitHubRepoPayload[]; total_count: number }>(
+      `/user/installations/${encodeURIComponent(installationId)}/repositories?per_page=100&page=${page}`, token);
+  }
+
+  async listBranches(installationId: string, owner: string, repo: string, page = 1) {
+    return this.requestAsInstallation<Array<{ name: string }>>(installationId,
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches?per_page=100&page=${page}`);
   }
 
   async listInstallationRepositories(
@@ -336,6 +376,14 @@ export class GitHubAppClientService {
     );
   }
 
+  async getRepositoryById(installationId: string, repositoryId: string) {
+    if (!/^[1-9][0-9]*$/.test(repositoryId) || !Number.isSafeInteger(Number(repositoryId))) throw new Error("Invalid stable GitHub repository ID.");
+    const token = await this.getInstallationToken(installationId, undefined, repositoryId);
+    const repo = await this.requestGitHub<GitHubRepoPayload>(`/repositories/${repositoryId}`, token);
+    if (String(repo.id) !== repositoryId) throw new Error("GitHub repository identity mismatch.");
+    return repo;
+  }
+
   async getBranch(
     githubInstallationId: string,
     owner: string,
@@ -387,7 +435,7 @@ export class GitHubAppClientService {
     ref: string,
     maxBytes = 25 * 1024 * 1024,
   ): Promise<Buffer> {
-    const token = await this.getInstallationToken(githubInstallationId);
+    const token = await this.getInstallationToken(githubInstallationId, repo);
     const base = this.config.getApiBaseUrl();
     const url = `${base}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tarball/${encodeURIComponent(ref)}`;
     const allowedOrigins = Array.from(

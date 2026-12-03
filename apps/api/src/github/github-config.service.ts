@@ -93,6 +93,23 @@ export class GitHubConfigService {
     return this.readRaw().webhookSecret ?? null;
   }
 
+  requireUserAuthorizationConfig() {
+    const clientId = process.env.GITHUB_APP_CLIENT_ID?.trim();
+    const clientSecret = process.env.GITHUB_APP_CLIENT_SECRET?.trim();
+    const callbackUrl = process.env.GITHUB_APP_CALLBACK_URL?.trim();
+    const encryptionKey = process.env.GITHUB_TOKEN_ENCRYPTION_KEY?.trim();
+    if (!clientId || !clientSecret || !callbackUrl || !encryptionKey || !/^[a-f0-9]{64}$/i.test(encryptionKey)) {
+      throw new ServiceUnavailableException("GitHub repository authorization is not configured. Contact your platform administrator.");
+    }
+    let url: URL;
+    try { url = new URL(callbackUrl); } catch { throw new ServiceUnavailableException("Invalid GitHub callback configuration."); }
+    if (url.username || url.password || url.search || url.hash ||
+      (url.protocol !== "https:" && !(process.env.NODE_ENV !== "production" && url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname)))) {
+      throw new ServiceUnavailableException("GitHub callback must use a reachable HTTPS URL in production.");
+    }
+    return { clientId, clientSecret, callbackUrl: url.toString(), encryptionKey: Buffer.from(encryptionKey, "hex") };
+  }
+
   getApiBaseUrl(): string {
     return this.readRaw().apiBaseUrl;
   }

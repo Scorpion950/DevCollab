@@ -61,7 +61,7 @@ export default async function ProjectRepositoryPage({
     );
   }
 
-  const setupNotice = setup === "select" || setup === "cancelled" ? setup : null;
+  const setupNotice = setup === "select" || setup === "cancelled" || setup === "pending" ? setup : null;
 
   return (
     <RepositoryOverviewPanel

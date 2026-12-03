@@ -12,7 +12,7 @@ export async function POST(
   const res = await apiUserFetch(
     auth.userId,
     `/organizations/${encodeURIComponent(auth.orgId)}/projects/${encodeURIComponent(projectId)}/github/install/start`,
-    { method: "POST" },
+    { method: "POST", body: await request.json().catch(() => ({})) },
   );
   return relayApiResult(res);
 }

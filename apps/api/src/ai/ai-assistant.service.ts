@@ -422,6 +422,7 @@ export class AiAssistantService {
         id: true,
         ownerId: true,
         workspacePathKey: true,
+        projectRepositoryId: true,
         repoFullName: true,
         currentBranch: true,
         baseBranch: true,
@@ -429,6 +430,10 @@ export class AiAssistantService {
       },
     });
     if (!ws) throw new NotFoundException("Workspace not found.");
+    if (ws.projectRepositoryId && !(await this.db.prisma.projectRepository.findFirst({ where: {
+      id: ws.projectRepositoryId, organizationId: orgId, projectId, status: "CONNECTED", installation: { status: "ACTIVE" },
+    } }))) throw new ConflictException("This workspace repository is no longer connected.");
+    if (ws.status !== "READY" && ws.status !== "ACTIVE") throw new ConflictException("Open an active workspace for the current repository before using AI.");
     if (ws.ownerId === actorUserId || projectContext.canManage) {
       return { ws, collabRole: "OWNER" as const };
     }

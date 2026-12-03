@@ -51,6 +51,10 @@ function createWorkspacesTestEnv(options = {}) {
           if (!(item[k] && item[k] < v.lt)) return false;
           continue;
         }
+        if (k === "installation") {
+          if (!matchWhere(state.installations.get(item.installationId) ?? {}, v)) return false;
+          continue;
+        }
         if (k === "run") {
           const run = state.agentRuns.get(item.runId);
           if (!run || !matchWhere(run, v)) return false;
@@ -263,6 +267,7 @@ function createWorkspacesTestEnv(options = {}) {
   ghClient.setTransportForTesting(
     {
       async request(url) {
+      if (url.endsWith("/repositories/55001")) return { status: 200, headers: { get: () => null }, json: { id: 55001, owner: { login: "acme" }, name: "core", full_name: "acme/core" } };
         if (url.includes("/access_tokens")) return { status: 201, headers: { get: () => null }, json: { token: "ghs_secret_tok" } };
         return { status: 200, headers: { get: () => null }, json: { name: "main", commit: { sha: "base123456" } } };
       },
@@ -313,7 +318,9 @@ function createWorkspacesTestEnv(options = {}) {
     owner: "acme",
     name: "core",
     fullName: "acme/core",
+    githubRepoId: "55001",
     defaultBranch: "main",
+    baseBranch: "release",
     status: "CONNECTED",
   });
   state.tasks.set("task1", {
@@ -331,6 +338,7 @@ function createWorkspacesTestEnv(options = {}) {
     projectId: "proj1",
     taskId: "task1",
     repoFullName: "acme/core",
+    projectRepositoryId: "repo1",
     baseCommitSha: "base123456",
   });
   state.agentProposals.set("prop_match", {
@@ -369,6 +377,7 @@ test("Workspace single-user isolation, unassigned member block, lifecycle snapsh
     name: "dev1-ide",
     taskId: "task1",
   });
+  assert.equal(ws.baseBranch, "release");
   assert.equal(ws.status, "ACTIVE");
   assert.equal(ws.storageMode, "EPHEMERAL");
   assert.match(ws.storageWarning, /Ephemeral worker storage/);

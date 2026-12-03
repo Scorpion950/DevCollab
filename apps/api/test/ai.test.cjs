@@ -372,6 +372,7 @@ function createAiTestEnv(options = {}) {
   const githubClient = new GitHubAppClientService(fakeGitHubConfig);
   githubClient.setTransportForTesting({
     async request(url) {
+      if (url.endsWith("/repositories/55001")) return { status: 200, headers: { get: () => null }, json: { id: 55001, owner: { login: "acme" }, name: "core-api", full_name: "acme/core-api" } };
       if (url.includes("/access_tokens")) {
         return { status: 201, headers: { get: () => null }, json: { token: "ghs_test_token" } };
       }
@@ -440,7 +441,9 @@ function createAiTestEnv(options = {}) {
     owner: "acme",
     name: "core-api",
     fullName: "acme/core-api",
+    githubRepoId: "55001",
     defaultBranch: "main",
+    baseBranch: "release",
     status: "CONNECTED",
   });
 
@@ -540,6 +543,7 @@ test("Idempotency key, single-active-run lock, stale-context approval guard, rev
     userInstructions: "Focus on /health",
   });
   assert.equal(run1.status, "QUEUED");
+  assert.equal(run1.baseBranch, "release");
   assert.equal(run1.baseCommitSha, "abc1234567890");
   assert.equal(env.state.agentRuns.size, 1);
 

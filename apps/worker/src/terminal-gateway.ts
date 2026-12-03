@@ -34,6 +34,7 @@ export class WorkspaceTerminalGateway {
       reason?: string;
       exitCode?: number | null;
     }) => void,
+    private readonly canAccess?: (workspaceId: string, userId: string) => Promise<boolean>,
   ) {}
 
   private rejectUpgrade(socket: Duplex, statusCode: number, message: string) {
@@ -100,6 +101,10 @@ export class WorkspaceTerminalGateway {
     if (!workspaceId || !workspacePathKey || !userId || !sessionId || !jti) {
       this.rejectUpgrade(socket, 401, "Incomplete Terminal Ticket");
       return;
+    }
+
+    if (this.canAccess && !(await this.canAccess(workspaceId, userId).catch(() => false))) {
+      this.rejectUpgrade(socket, 403, "Workspace Access Revoked"); return;
     }
 
     const nowMs = Date.now();
@@ -244,10 +249,15 @@ export class WorkspaceTerminalGateway {
       ws.send(JSON.stringify({ type: "output", data: clean }));
     };
 
+    const accessTimer = this.canAccess ? setInterval(() => {
+      void this.canAccess!(ctx.workspaceId, ctx.userId).then((allowed) => { if (!allowed) cleanup(null, "Workspace access revoked."); }).catch(() => cleanup(null, "Workspace authorization unavailable."));
+    }, 2000) : null;
+
     const cleanup = (exitCode: number | null, reason?: string) => {
       if (closed) return;
       closed = true;
       clearTimeout(idleTimer);
+      if (accessTimer) clearInterval(accessTimer);
       const count = this.activeByUser.get(ctx.userId) ?? 1;
       if (count <= 1) this.activeByUser.delete(ctx.userId);
       else this.activeByUser.set(ctx.userId, count - 1);
@@ -283,7 +293,9 @@ export class WorkspaceTerminalGateway {
       cleanup(1, err.message);
     });
 
-    ws.on("message", (raw) => {
+    ws.on("message", async (raw) => {
+      if (closed) return;
+      if (this.canAccess && !(await this.canAccess(ctx.workspaceId, ctx.userId).catch(() => false))) { cleanup(null, "Workspace access revoked."); return; }
       if (closed) return;
       resetIdle();
       const text = typeof raw === "string" ? raw : raw.toString("utf8");

@@ -457,6 +457,7 @@ export function toProjectRepositorySummaryDto(repo: {
   owner: string;
   name: string;
   defaultBranch: string;
+  baseBranch?: string | null;
   isPrivate: boolean;
   htmlUrl: string;
   status: RepositoryConnectionStatus;
@@ -471,6 +472,7 @@ export function toProjectRepositorySummaryDto(repo: {
     owner: repo.owner,
     name: repo.name,
     defaultBranch: repo.defaultBranch,
+    baseBranch: repo.baseBranch ?? repo.defaultBranch,
     isPrivate: repo.isPrivate,
     htmlUrl: repo.htmlUrl,
     status: repo.status,
@@ -492,6 +494,7 @@ export function toProjectRepositoryDto(
     name: string;
     fullName: string;
     defaultBranch: string;
+    baseBranch?: string | null;
     description: string | null;
     htmlUrl: string;
     isPrivate: boolean;

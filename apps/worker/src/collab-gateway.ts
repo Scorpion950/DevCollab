@@ -370,7 +370,22 @@ export class CollabGateway {
       role: client.role,
     });
 
-    ws.on("message", (rawData, isBinary) => {
+    const stillAuthorized = async () => {
+      if (!this.prisma) return true;
+      const session = await this.prisma.collabSession.findUnique({ where: { id: client.sessionId },
+        include: { participants: { where: { userId: client.userId }, take: 1 } } }).catch(() => null);
+      const participant = session?.participants[0];
+      if (!session || session.status !== "ACTIVE" || !participant || participant.status !== "ACTIVE") return false;
+      client.role = participant.role as CollabRole;
+      return true;
+    };
+    const accessTimer = this.prisma ? setInterval(() => {
+      void stillAuthorized().then((allowed) => { if (!allowed) ws.close(4403, "Session access revoked"); });
+    }, 2000) : null;
+
+    ws.on("message", async (rawData, isBinary) => {
+      if (client.closed) return;
+      if (!(await stillAuthorized())) { ws.close(4403, "Session access revoked"); return; }
       if (client.closed) return;
       if (!isBinary) {
         this.sendControl(ws, { type: "error", message: "Binary collaboration protocol required." });
@@ -410,6 +425,7 @@ export class CollabGateway {
     });
 
     ws.on("close", () => {
+      if (accessTimer) clearInterval(accessTimer);
       client.closed = true;
       roomClients?.delete(client);
       if (roomClients && roomClients.size === 0) {

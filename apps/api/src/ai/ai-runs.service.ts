@@ -251,7 +251,7 @@ export class AiRunsService {
       model: ai.model ?? null,
       repositoryConnected,
       repoFullName: repo?.fullName ?? null,
-      defaultBranch: repo?.defaultBranch ?? null,
+      defaultBranch: repo?.baseBranch ?? repo?.defaultBranch ?? null,
       sandboxEnabled: sandbox.enabled,
       sandboxAvailable: sandbox.available,
       sandboxReason: sandbox.reason,
@@ -467,9 +467,13 @@ export class AiRunsService {
       );
     }
 
-    const baseBranch = requestedBranch ?? repo.defaultBranch;
+    const baseBranch = requestedBranch ?? repo.baseBranch ?? repo.defaultBranch;
     let baseCommitSha: string;
     try {
+      const verifiedRepo = await this.githubClient.getRepositoryById(repo.installation.githubInstallationId, repo.githubRepoId);
+      repo.owner = verifiedRepo.owner.login;
+      repo.name = verifiedRepo.name;
+      repo.fullName = verifiedRepo.full_name;
       const branchInfo = await this.githubClient.getBranch(
         repo.installation.githubInstallationId,
         repo.owner,

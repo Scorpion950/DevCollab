@@ -110,6 +110,12 @@ export function createWorkerHttpServer(deps: {
           .catch(() => {});
       }
     },
+    deps.prisma ? async (workspaceId, userId) => Boolean(await deps.prisma!.devWorkspace.findFirst({
+      where: { id: workspaceId, ownerId: userId, deletedAt: null, status: { in: ["READY", "ACTIVE"] },
+        projectRepository: { status: "CONNECTED", installation: { status: "ACTIVE" } },
+        project: { status: "ACTIVE", organization: { memberships: { some: { userId, status: "ACTIVE" } } } },
+      }, select: { id: true },
+    })) : undefined,
   );
 
   function authorizeServiceRequest(req: IncomingMessage) {
@@ -171,7 +177,7 @@ export function createWorkerHttpServer(deps: {
         const pathKey = String(body.pathKey ?? "");
         const tarballBase64 = String(body.tarballBase64 ?? "");
         const repoFullName = String(body.repoFullName ?? "");
-        const baseBranch = String(body.baseBranch ?? "main");
+        const baseBranch = String(body.baseBranch ?? "");
         const baseCommitSha = String(body.baseCommitSha ?? "head");
         const tarballBuffer = Buffer.from(tarballBase64, "base64");
         const result = await fsService.initializeFromTarball({

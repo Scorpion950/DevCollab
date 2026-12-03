@@ -202,12 +202,19 @@ test("Brick 3 End-to-End: auth routing, welcome skip removal, org/project RBAC, 
     createdOrgIds.push(org2Res.data.id);
 
     // 7. Create a project in Org 1 and a separate project in Org 2
+    const creationRequestId = randomUUID();
     const proj1Res = await apiJson(ownerUser.id, secret, `/organizations/${org1Res.data.id}/projects`, "POST", {
+      requestId: creationRequestId,
       name: "Atlas API",
       key: "ATL",
       description: "Backend API",
     });
     assert.equal(proj1Res.status, 201);
+    const retryProject = await apiJson(ownerUser.id, secret, `/organizations/${org1Res.data.id}/projects`, "POST", {
+      requestId: creationRequestId, name: "Atlas API", key: "ATL", description: "Backend API",
+    });
+    assert.equal(retryProject.status, 201);
+    assert.equal(retryProject.data.id, proj1Res.data.id);
 
     const proj2Res = await apiJson(ownerUser.id, secret, `/organizations/${org2Res.data.id}/projects`, "POST", {
       name: "Campus App",

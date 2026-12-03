@@ -88,7 +88,7 @@ export function parseGitHubAppSlug(raw: unknown): ParsedGitHubAppSlug {
   if (cleaned.includes("=")) {
     return {
       error:
-        'GITHUB_APP_SLUG must be only the bare app slug (e.g. "devcollab-scorpion950"), not a "KEY=..." assignment or query string.',
+        'GITHUB_APP_SLUG must be only the bare app slug (e.g. "devcollab-app"), not a "KEY=..." assignment or query string.',
     };
   }
 
@@ -107,7 +107,7 @@ export function parseGitHubAppSlug(raw: unknown): ParsedGitHubAppSlug {
     if (parsedUrl.protocol !== "https:") {
       return {
         error:
-          'GITHUB_APP_SLUG URL must use https:// (or specify the bare slug directly, e.g. "devcollab-scorpion950").',
+          'GITHUB_APP_SLUG URL must use https:// (or specify the bare slug directly, e.g. "devcollab-app").',
       };
     }
     const host = parsedUrl.hostname.toLowerCase();
@@ -143,7 +143,7 @@ export function parseGitHubAppSlug(raw: unknown): ParsedGitHubAppSlug {
 
   return {
     error:
-      'Invalid GITHUB_APP_SLUG format. Expected a bare lowercase GitHub App slug (letters, digits, hyphens, e.g. "devcollab-scorpion950") or a recognized https://github.com/apps/<slug> URL.',
+      'Invalid GITHUB_APP_SLUG format. Expected a bare lowercase GitHub App slug (letters, digits, hyphens, e.g. "devcollab-app") or a recognized https://github.com/apps/<slug> URL.',
   };
 }
 

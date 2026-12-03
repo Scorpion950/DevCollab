@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -15,7 +15,6 @@ import {
   Unplug,
 } from "lucide-react";
 import type {
-  GitHubAvailableRepoDto,
   ProjectDetailDto,
   ProjectRepositoryOverviewDto,
 } from "@devcollab/shared";
@@ -26,6 +25,7 @@ import {
   RepoConnectionBadge,
   RepoVisibilityBadge,
 } from "./github-badges";
+import { GitHubRepositoryPicker } from "./github-repository-picker";
 import { ProjectSubnav } from "./project-subnav";
 import { formatDateTime } from "./task-badges";
 
@@ -38,15 +38,15 @@ export function RepositoryOverviewPanel({
   project: ProjectDetailDto;
   initialOverview: ProjectRepositoryOverviewDto;
   initialInstallationId?: string | null;
-  setupNotice?: "select" | "cancelled" | null;
+  setupNotice?: "select" | "cancelled" | "pending" | null;
 }) {
   const [overview, setOverview] = useState<ProjectRepositoryOverviewDto>(initialOverview);
   const [selectedInstallId, setSelectedInstallId] = useState<string>(
     initialInstallationId || initialOverview.installations[0]?.githubInstallationId || "",
   );
-  const [availableRepos, setAvailableRepos] = useState<GitHubAvailableRepoDto[]>([]);
+  const [baseBranch, setBaseBranch] = useState("");
   const [selectedRepoId, setSelectedRepoId] = useState<string>("");
-  const [loadingRepos, setLoadingRepos] = useState(false);
+
   const [connecting, setConnecting] = useState(false);
   const [startingInstall, setStartingInstall] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -54,51 +54,12 @@ export function RepositoryOverviewPanel({
   const [disconnecting, setDisconnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(
-    setupNotice === "cancelled"
+    setupNotice === "pending" ? "Installation is awaiting GitHub organization approval. You can continue without a repository and authorize again after approval." : setupNotice === "cancelled"
       ? "GitHub App installation was cancelled. No repository was connected."
       : setupNotice === "select"
         ? "GitHub installation verified. Select a repository below to connect it to this project."
         : null,
   );
-
-  const loadReposForInstallation = useCallback(
-    async (githubInstallationId: string) => {
-      if (!githubInstallationId || !overview.canManageRepository) {
-        setAvailableRepos([]);
-        setSelectedRepoId("");
-        return;
-      }
-      setLoadingRepos(true);
-      setError(null);
-      try {
-        const res = await fetch(
-          `/api/workspace/projects/${encodeURIComponent(project.id)}/github/installations/${encodeURIComponent(githubInstallationId)}/repositories`,
-          { cache: "no-store" },
-        );
-        const json = await res.json().catch(() => null);
-        if (!res.ok) {
-          setError(json?.message || "Failed to load repositories for this installation.");
-          setAvailableRepos([]);
-          setSelectedRepoId("");
-          return;
-        }
-        const list = Array.isArray(json) ? (json as GitHubAvailableRepoDto[]) : [];
-        setAvailableRepos(list);
-        setSelectedRepoId(list[0]?.githubRepoId ?? "");
-      } catch {
-        setError("Network error while loading accessible GitHub repositories.");
-      } finally {
-        setLoadingRepos(false);
-      }
-    },
-    [overview.canManageRepository, project.id],
-  );
-
-  useEffect(() => {
-    if (!overview.repository && selectedInstallId && overview.githubApp.configured) {
-      void loadReposForInstallation(selectedInstallId);
-    }
-  }, [loadReposForInstallation, overview.githubApp.configured, overview.repository, selectedInstallId]);
 
   async function refreshOverview() {
     const res = await fetch(
@@ -111,14 +72,14 @@ export function RepositoryOverviewPanel({
     }
   }
 
-  async function handleStartGitHubInstall() {
+  async function handleStartGitHubInstall(install = false) {
     setStartingInstall(true);
     setError(null);
     setNotice(null);
     try {
       const res = await fetch(
         `/api/workspace/projects/${encodeURIComponent(project.id)}/github/install/start`,
-        { method: "POST" },
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ install }) },
       );
       const json = await res.json().catch(() => null);
       if (!res.ok || !json?.installUrl) {
@@ -148,6 +109,7 @@ export function RepositoryOverviewPanel({
           body: JSON.stringify({
             githubInstallationId: selectedInstallId,
             githubRepoId: selectedRepoId,
+            baseBranch,
           }),
         },
       );
@@ -157,7 +119,7 @@ export function RepositoryOverviewPanel({
         return;
       }
       await refreshOverview();
-      setNotice("Repository connected and initial pull requests synchronized.");
+      setNotice(json?.lastSyncStatus === "SUCCEEDED" ? "Repository connected and synchronized." : "Repository connected. Initial synchronization needs a retry.");
     } catch {
       setError("Network error connecting GitHub repository.");
     } finally {
@@ -295,6 +257,7 @@ export function RepositoryOverviewPanel({
         </section>
       )}
 
+      {overview.authorizationError && <p className="banner banner-error" role="alert">{overview.authorizationError}</p>}
       {!repo ? (
         <section className="app-card" aria-labelledby="connect-repo-heading">
           <div className="app-card-header">
@@ -327,19 +290,20 @@ export function RepositoryOverviewPanel({
                     Install or configure the DevCollab GitHub App on GitHub to grant read access to
                     repository metadata and pull requests.
                   </p>
+                  <Button type="button" size="compact" variant="secondary" disabled={startingInstall || project.status === "ARCHIVED"} onClick={() => void handleStartGitHubInstall(true)}>Install or configure App</Button>
                 </div>
                 <Button
                   type="button"
                   size="compact"
                   disabled={startingInstall || project.status === "ARCHIVED"}
-                  onClick={handleStartGitHubInstall}
+                  onClick={() => void handleStartGitHubInstall()}
                 >
                   <PlugZap size={14} />
                   {startingInstall
                     ? "Redirecting to GitHub…"
                     : overview.installations.length > 0
-                      ? "Install / Configure on GitHub"
-                      : "Connect GitHub"}
+                      ? "Authorize GitHub account"
+                      : "Authorize GitHub account"}
                 </Button>
               </div>
 
@@ -354,7 +318,7 @@ export function RepositoryOverviewPanel({
                         value={selectedInstallId}
                         onChange={(e) => {
                           setSelectedInstallId(e.target.value);
-                          void loadReposForInstallation(e.target.value);
+                          setSelectedRepoId(""); setBaseBranch("");
                         }}
                       >
                         {overview.installations.map((inst) => (
@@ -365,41 +329,15 @@ export function RepositoryOverviewPanel({
                       </select>
                     </label>
 
-                    <label className="field-group">
-                      Accessible repository
-                      <select
-                        className="field-select"
-                        disabled={loadingRepos || availableRepos.length === 0}
-                        value={selectedRepoId}
-                        onChange={(e) => setSelectedRepoId(e.target.value)}
-                      >
-                        {loadingRepos ? (
-                          <option value="">Loading repositories…</option>
-                        ) : availableRepos.length === 0 ? (
-                          <option value="">No repositories granted to this installation</option>
-                        ) : (
-                          availableRepos.map((r) => (
-                            <option key={r.githubRepoId} value={r.githubRepoId}>
-                              {r.fullName} ({r.isPrivate ? "Private" : "Public"})
-                            </option>
-                          ))
-                        )}
-                      </select>
-                    </label>
                   </div>
-
-                  {!loadingRepos && availableRepos.length === 0 && (
-                    <p className="field-hint">
-                      No repositories were returned for this installation. Use &ldquo;Install /
-                      Configure on GitHub&rdquo; above to grant access to at least one repository.
-                    </p>
-                  )}
+                  <GitHubRepositoryPicker key={selectedInstallId} projectId={project.id} installationId={selectedInstallId}
+                    onSelect={(selected, branch) => { setSelectedRepoId(selected?.githubRepoId ?? ""); setBaseBranch(branch); }} />
 
                   <div className="inline-actions">
                     <Button
                       type="submit"
                       size="compact"
-                      disabled={connecting || loadingRepos || !selectedRepoId || project.status === "ARCHIVED"}
+                      disabled={connecting || !baseBranch || !selectedRepoId || project.status === "ARCHIVED"}
                     >
                       {connecting ? "Connecting & syncing…" : "Confirm repository connection"}
                     </Button>
@@ -432,7 +370,7 @@ export function RepositoryOverviewPanel({
                 <span className="inline-actions" style={{ gap: ".4rem" }}>
                   <RepoVisibilityBadge isPrivate={repo.isPrivate} />
                   <span className="badge mono-badge">
-                    <GitBranch size={11} /> {repo.defaultBranch}
+                    <GitBranch size={11} /> {repo.baseBranch ?? repo.defaultBranch}
                   </span>
                 </span>
               </dd>
@@ -538,7 +476,7 @@ export function RepositoryOverviewPanel({
                     variant="secondary"
                     size="compact"
                     disabled={startingInstall || !appStatus.configured}
-                    onClick={handleStartGitHubInstall}
+                    onClick={() => void handleStartGitHubInstall()}
                   >
                     Re-authorize on GitHub
                   </Button>
@@ -557,7 +495,7 @@ export function RepositoryOverviewPanel({
           <ConfirmDialog
             open={disconnectOpen}
             title={`Disconnect ${repo.fullName}?`}
-            description="Disconnecting removes this repository from the project and immediately hides repository pull requests and diffs from project pages. All DevCollab tasks and task history are preserved, historical review records are retained in archived connection records, and the repository on GitHub is never deleted."
+            description="Disconnecting cancels active AI runs, stops old workspaces and closes collaboration sessions. To replace a repository, confirm disconnection here and then select the replacement. Disconnecting removes this repository from the project and immediately hides repository pull requests and diffs from project pages. All DevCollab tasks and task history are preserved, historical review records are retained in archived connection records, and the repository on GitHub is never deleted."
             confirmLabel="Disconnect repository"
             danger
             busy={disconnecting}

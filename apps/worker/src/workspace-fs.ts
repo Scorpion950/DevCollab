@@ -240,7 +240,8 @@ export class WorkspaceFilesystemService {
     await mkdir(repoDir, { recursive: true });
 
     const extracted = await extractSafeTarGz(input.tarballBuffer, repoDir);
-    const branch = BRANCH_NAME_RE.test(input.baseBranch) ? input.baseBranch : "main";
+    if (!BRANCH_NAME_RE.test(input.baseBranch)) throw new Error("A valid repository base branch is required.");
+    const branch = input.baseBranch;
 
     await execGit(repoDir, ["init"]);
     await execGit(repoDir, ["config", "user.name", "DevCollab Workspace"]);

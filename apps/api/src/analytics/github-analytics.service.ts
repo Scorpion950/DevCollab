@@ -24,7 +24,7 @@ export class GitHubAnalyticsService {
       where: {
         organizationId: input.organizationId,
         ...projectScope,
-        status: "CONNECTED",
+        status: { not: "DISCONNECTED" },
       },
       orderBy: [{ lastSyncedAt: "desc" }],
       select: {
@@ -67,7 +67,7 @@ export class GitHubAnalyticsService {
       syncedTimestamps.length > 0
         ? new Date(Math.max(...syncedTimestamps.map((d) => d.getTime())))
         : null;
-    const errorRepo = connectedRepos.find((r) => r.lastSyncStatus === "ERROR");
+    const errorRepo = connectedRepos.find((r) => r.lastSyncStatus === "ERROR" || r.lastSyncStatus === "FAILED");
     const repoLabel =
       connectedRepos.length === 1
         ? connectedRepos[0]!.fullName
@@ -100,7 +100,7 @@ export class GitHubAnalyticsService {
     const prBaseWhere = {
       organizationId: input.organizationId,
       ...projectScope,
-      projectRepository: { status: "CONNECTED" as const },
+      projectRepositoryId: { in: connectedRepos.map((r) => r.id) },
     };
 
     const [

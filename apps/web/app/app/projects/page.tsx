@@ -1,5 +1,5 @@
 import Link from "next/link";
-import type { OrganizationMemberDto, ProjectSummaryDto } from "@devcollab/shared";
+import type { OrganizationMemberDto, ProjectDetailDto, ProjectSummaryDto } from "@devcollab/shared";
 import { ProjectsDirectory } from "@/components/workspace/projects-directory";
 import { Button } from "@/components/ui/button";
 import { apiUserFetch } from "@/lib/server/backend";
@@ -10,9 +10,9 @@ export const dynamic = "force-dynamic";
 export default async function ProjectsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ create?: string }>;
+  searchParams: Promise<{ create?: string; setupProject?: string; setup?: string; githubError?: string }>;
 }) {
-  const [ctx, { create }] = await Promise.all([getWorkspaceBootstrap(), searchParams]);
+  const [ctx, { create, setupProject, setup, githubError }] = await Promise.all([getWorkspaceBootstrap(), searchParams]);
   if (!ctx) return null;
 
   const { bootstrap } = ctx;
@@ -51,6 +51,8 @@ export default async function ProjectsPage({
     );
   }
 
+  const resumed = setupProject && isOrgAdmin ? await apiUserFetch<ProjectDetailDto>(bootstrap.user.id,
+    `/organizations/${encodeURIComponent(activeOrg.id)}/projects/${encodeURIComponent(setupProject)}`) : null;
   return (
     <ProjectsDirectory
       orgId={activeOrg.id}
@@ -59,7 +61,10 @@ export default async function ProjectsPage({
       projects={projectsRes.data}
       orgMembers={membersRes && membersRes.ok ? membersRes.data : []}
       currentUserId={bootstrap.user.id}
-      initialOpenCreate={create === "1"}
+      initialOpenCreate={create === "1" || Boolean(resumed?.ok)}
+      resumeProject={resumed?.ok ? resumed.data : null}
+      setupNotice={setup}
+      githubError={githubError ? "GitHub setup could not be completed. Your saved projects are listed below; open Repository to retry." : undefined}
     />
   );
 }

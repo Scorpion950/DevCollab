@@ -18,7 +18,7 @@ DevCollab is a monorepo with three runtime services (`@devcollab/web`, `@devcoll
    - `INTERNAL_AUTH_SECRET` — Identical 32+ char secret shared with `@devcollab/api` and `@devcollab/worker`
    - `API_BASE_URL` — Public/private HTTPS URL to the deployed NestJS API ending in `/api` (e.g. `https://api.example.com/api`)
    - Optional OAuth: `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET`, `AUTH_GITHUB_ID`, `AUTH_GITHUB_SECRET`
-   - Optional footer link: `GITHUB_REPOSITORY_URL`
+   - Optional footer link: `DEVCOLLAB_SOURCE_REPOSITORY_URL`
 3. **Post-deploy Check:** Verify security response headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`), marketing routes, and `/api/auth/providers`.
 
 ---
@@ -122,3 +122,9 @@ Deploy `@devcollab/worker` on a dedicated VM, bare-metal host, or Docker-capable
    - Long idle timeout (`>= 300s`, as Yjs clients send periodic pings)
    - Single-instance sticky routing per active workspace directory (so in-memory Yjs rooms, `.bin` durability snapshots, and Git disk writes remain consistent against the attached `WORKSPACE_ROOT_DIR` & `WORKSPACE_SNAPSHOT_DIR`).
 2. Confirm `WORKER_TERMINAL_PUBLIC_URL=https://worker.example.com` in `apps/api/.env` so minted workspace/collab WebSocket tickets advertise `wss://worker.example.com/collab` and `wss://worker.example.com/terminal`.
+
+## Dynamic GitHub project connections
+
+Follow [GitHub App setup](GITHUB_PROJECT_CONNECTIONS.md) before enabling new repository connections. Apply the additive `20261203150000_project_github_authorization` migration through the normal release process; do not reset Neon. Configure `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_APP_CALLBACK_URL` and `GITHUB_TOKEN_ENCRYPTION_KEY` on the API only. Keep existing App ID/private key/webhook settings. The Worker needs its existing App credentials, but no GitHub user token or per-project environment value.
+
+Register the exact stable frontend callback URL for each environment. Preview deployments should use an isolated database and development App, not production installations or credentials. Production callback and webhook URLs must be publicly reachable HTTPS endpoints. Configure `AUTH_URL`, `API_BASE_URL`, `CORS_ORIGINS`, `WORKER_URL`, and the public Worker WebSocket URLs for the corresponding environment. The browser never calls GitHub with a platform secret. New project connections require no service restart after platform configuration is deployed.

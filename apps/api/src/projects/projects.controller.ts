@@ -53,6 +53,7 @@ export class ProjectsController {
     @Param("orgId") orgId: string,
     @Body()
     body: {
+      requestId?: unknown;
       name?: unknown;
       key?: unknown;
       description?: unknown;

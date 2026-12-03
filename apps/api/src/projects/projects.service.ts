@@ -508,6 +508,7 @@ export class ProjectsService {
     actorOrgRole: OrganizationRole,
     orgId: string,
     body: {
+      requestId?: unknown;
       name?: unknown;
       key?: unknown;
       description?: unknown;
@@ -517,6 +518,12 @@ export class ProjectsService {
       roleAssignments?: unknown;
     },
   ): Promise<ProjectDetailDto> {
+    const requestId = typeof body.requestId === "string" ? body.requestId : null;
+    if (requestId && !/^[a-f0-9-]{36}$/i.test(requestId)) throw new BadRequestException("Invalid project creation request.");
+    const creationRequestId = requestId ? `${orgId}:${actorUserId}:${requestId}` : null;
+    const findRetry = async () => creationRequestId ? this.db.prisma.project.findUnique({ where: { creationRequestId } }) : null;
+    const retry = await findRetry();
+    if (retry) return this.getProjectDetail(orgId, retry.id, actorUserId, actorOrgRole);
     const name = requireProjectName(body?.name);
     const key = requireProjectKey(body?.key);
     const description = optionalDescription(body?.description, 1000);
@@ -582,6 +589,7 @@ export class ProjectsService {
         const created = await tx.project.create({
           data: {
             organizationId: orgId,
+            creationRequestId,
             name,
             key,
             slug,
@@ -657,6 +665,8 @@ export class ProjectsService {
       return toProjectDetailDto(project, actorUserId, actorOrgRole);
     } catch (error) {
       if (isPrismaUniqueError(error)) {
+        const retry = await findRetry();
+        if (retry) return this.getProjectDetail(orgId, retry.id, actorUserId, actorOrgRole);
         throw new ConflictException("A project with this key or identifier already exists.");
       }
       throw error;

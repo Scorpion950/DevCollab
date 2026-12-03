@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   CheckCircle2,
@@ -24,6 +24,7 @@ import type {
   ProjectRepositoryOverviewDto,
   ProjectSummaryDto,
 } from "@devcollab/shared";
+import { GitHubRepositoryPicker } from "./github-repository-picker";
 import { PREDEFINED_PROJECT_ROLES } from "@/lib/project-roles";
 import { Button } from "@/components/ui/button";
 import { PendingLink } from "@/components/ui/pending-link";
@@ -50,6 +51,9 @@ export function ProjectsDirectory({
   orgMembers,
   currentUserId,
   initialOpenCreate = false,
+  resumeProject = null,
+  setupNotice,
+  githubError,
 }: {
   orgId?: string;
   orgName: string;
@@ -58,12 +62,15 @@ export function ProjectsDirectory({
   orgMembers: OrganizationMemberDto[];
   currentUserId: string;
   initialOpenCreate?: boolean;
+  resumeProject?: ProjectDetailDto | null;
+  setupNotice?: string;
+  githubError?: string;
 }) {
   const router = useRouter();
   const canCreate = orgRole === "OWNER" || orgRole === "ADMIN";
   const [showCreate, setShowCreate] = useState(canCreate && initialOpenCreate);
-  const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(1);
-  const [createdProject, setCreatedProject] = useState<ProjectDetailDto | null>(null);
+  const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(resumeProject ? 2 : 1);
+  const [createdProject, setCreatedProject] = useState<ProjectDetailDto | null>(resumeProject);
 
   const [statusFilter, setStatusFilter] = useState<"ALL" | "ACTIVE" | "ARCHIVED">("ACTIVE");
   const [query, setQuery] = useState("");
@@ -76,13 +83,15 @@ export function ProjectsDirectory({
   const [projectManagerId, setProjectManagerId] = useState(currentUserId);
   const [description, setDescription] = useState("");
   const [creating, setCreating] = useState(false);
-  const [wizardError, setWizardError] = useState<string | null>(null);
-  const [wizardNotice, setWizardNotice] = useState<string | null>(null);
+  const [wizardError, setWizardError] = useState<string | null>(githubError ?? null);
+  const requestId = useRef<string | null>(null);
+  const [wizardNotice, setWizardNotice] = useState<string | null>(setupNotice === "cancelled" ? "Authorization cancelled. Your project is saved; continue without GitHub or try again." : setupNotice === "pending" ? "Installation is awaiting approval. Continue without GitHub and authorize after approval." : null);
 
   // Step 2 repository setup state
   const [repoOverview, setRepoOverview] = useState<ProjectRepositoryOverviewDto | null>(null);
   const [selectedInstallId, setSelectedInstallId] = useState("");
-  const [availableRepos, setAvailableRepos] = useState<GitHubAvailableRepoDto[]>([]);
+  const [selectedRepo, setSelectedRepo] = useState<GitHubAvailableRepoDto | null>(null);
+  const [baseBranch, setBaseBranch] = useState("");
   const [selectedRepoId, setSelectedRepoId] = useState("");
   const [loadingRepoStep, setLoadingRepoStep] = useState(false);
   const [connectingRepo, setConnectingRepo] = useState(false);
@@ -123,42 +132,19 @@ export function ProjectsDirectory({
       setRepoOverview(ov);
       const firstInstall = ov.installations[0]?.githubInstallationId ?? "";
       setSelectedInstallId(firstInstall);
-      if (firstInstall && ov.githubApp.configured) {
-        await loadReposForInstallation(projectId, firstInstall);
-      }
     } finally {
       setLoadingRepoStep(false);
     }
   }
 
-  async function loadReposForInstallation(projectId: string, installationId: string) {
-    if (!installationId) {
-      setAvailableRepos([]);
-      setSelectedRepoId("");
-      return;
-    }
-    setLoadingRepoStep(true);
-    try {
-      const res = await fetch(
-        `/api/workspace/projects/${encodeURIComponent(projectId)}/github/installations/${encodeURIComponent(installationId)}/repositories`,
-        { cache: "no-store" },
-      );
-      const json = await res.json().catch(() => null);
-      if (!res.ok) {
-        setWizardError(json?.message ?? "Could not fetch installation repositories.");
-        return;
-      }
-      const list = Array.isArray(json) ? (json as GitHubAvailableRepoDto[]) : [];
-      setAvailableRepos(list);
-      setSelectedRepoId(list[0]?.githubRepoId ?? "");
-    } finally {
-      setLoadingRepoStep(false);
-    }
-  }
+  useEffect(() => {
+    if (resumeProject) void loadRepositoryOptions(resumeProject.id);
+  }, [resumeProject]);
 
   async function submitCreateProject(goToSetupWizard: boolean) {
     if (creating || createdProject) return;
     setCreating(true);
+    requestId.current ??= crypto.randomUUID();
     setWizardError(null);
     setWizardNotice(null);
     try {
@@ -166,6 +152,7 @@ export function ProjectsDirectory({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          requestId: requestId.current,
           name,
           key,
           description,
@@ -187,7 +174,7 @@ export function ProjectsDirectory({
       }
       setCreatedProject(created);
       setWizardStep(2);
-      setWizardNotice(`Project ${created.name} (${created.key}) created cleanly. Optional setup steps remain safe to skip or cancel anytime.`);
+      setWizardNotice(`Project ${created.name} (${created.key}) saved. You can skip repository setup or return to it later.`);
       router.refresh();
       await loadRepositoryOptions(created.id);
     } catch {
@@ -197,14 +184,14 @@ export function ProjectsDirectory({
     }
   }
 
-  async function startGitHubAppInstall() {
+  async function startGitHubAppInstall(install = false) {
     if (!createdProject) return;
     setConnectingRepo(true);
     setWizardError(null);
     try {
       const res = await fetch(
         `/api/workspace/projects/${encodeURIComponent(createdProject.id)}/github/install/start`,
-        { method: "POST" },
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ install, returnToSetup: true }) },
       );
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.installUrl) {
@@ -230,6 +217,7 @@ export function ProjectsDirectory({
           body: JSON.stringify({
             githubInstallationId: selectedInstallId,
             githubRepoId: selectedRepoId,
+            baseBranch,
           }),
         },
       );
@@ -238,7 +226,7 @@ export function ProjectsDirectory({
         setWizardError(data?.message ?? "Could not connect selected repository.");
         return;
       }
-      setWizardNotice("GitHub repository connected! Assign optional team roles below or open the project.");
+      setWizardNotice(data.lastSyncStatus === "SUCCEEDED" ? "GitHub repository connected and synchronized. Assign optional team roles or open the project." : "Repository connected. Retry synchronization from Project Repository.");
       setWizardStep(3);
       await loadRepositoryOptions(createdProject.id);
     } finally {
@@ -319,13 +307,13 @@ export function ProjectsDirectory({
                   ? "Project details"
                   : wizardStep === 2
                     ? "Connect GitHub repository (optional)"
-                    : "Assign initial team roles (optional)"}
+                    : "Review and finish"}
               </p>
             </div>
             <div className="inline-actions" style={{ gap: ".35rem" }}>
               <span className={`badge ${wizardStep === 1 ? "badge-accent" : "badge-sage"}`}>1. Details</span>
               <span className={`badge ${wizardStep === 2 ? "badge-accent" : wizardStep > 2 ? "badge-sage" : ""}`}>2. Repository</span>
-              <span className={`badge ${wizardStep === 3 ? "badge-accent" : ""}`}>3. Team</span>
+              <span className={`badge ${wizardStep === 3 ? "badge-accent" : ""}`}>3. Review</span>
             </div>
           </div>
 
@@ -356,6 +344,7 @@ export function ProjectsDirectory({
               }}
               aria-busy={creating}
             >
+              <p className="field-hint">Organization: {orgName}. The project is saved before GitHub setup so you can safely leave and return.</p>
               <div className="field-grid">
                 <label className="field-group">
                   Project name
@@ -445,7 +434,7 @@ export function ProjectsDirectory({
 
               <div className="inline-actions" style={{ gap: ".65rem", flexWrap: "wrap" }}>
                 <Button type="submit" disabled={creating}>
-                  {creating ? "Creating project…" : "Create & Continue Setup"}
+                  {creating ? "Creating project…" : "Save project & continue"}
                 </Button>
                 <Button
                   type="button"
@@ -496,7 +485,7 @@ export function ProjectsDirectory({
                           onChange={(e) => {
                             const nextId = e.target.value;
                             setSelectedInstallId(nextId);
-                            void loadReposForInstallation(createdProject.id, nextId);
+                            setSelectedRepoId(""); setBaseBranch("");
                           }}
                         >
                           {repoOverview.installations.map((inst) => (
@@ -507,37 +496,21 @@ export function ProjectsDirectory({
                         </select>
                       </label>
 
-                      <label className="field-group">
-                        Repository
-                        <select
-                          className="field-select"
-                          value={selectedRepoId}
-                          onChange={(e) => setSelectedRepoId(e.target.value)}
-                          disabled={availableRepos.length === 0}
-                        >
-                          {availableRepos.length === 0 ? (
-                            <option value="">No accessible repositories found</option>
-                          ) : (
-                            availableRepos.map((repo) => (
-                              <option key={repo.githubRepoId} value={repo.githubRepoId}>
-                                {repo.fullName} ({repo.isPrivate ? "Private" : "Public"})
-                              </option>
-                            ))
-                          )}
-                        </select>
-                      </label>
                     </div>
                   )}
+                  {selectedInstallId && <GitHubRepositoryPicker key={selectedInstallId} projectId={createdProject.id} installationId={selectedInstallId}
+                    onSelect={(repo, branch) => { setSelectedRepo(repo); setSelectedRepoId(repo?.githubRepoId ?? ""); setBaseBranch(branch); }} />}
 
                   <div className="inline-actions" style={{ gap: ".65rem", flexWrap: "wrap" }}>
+                    {repoOverview?.githubApp.configured && <Button type="button" variant="secondary" disabled={connectingRepo} onClick={() => void startGitHubAppInstall(true)}>Install or configure App</Button>}
                     {repoOverview && repoOverview.installations.length > 0 && selectedRepoId && (
                       <Button
                         type="button"
-                        disabled={connectingRepo}
-                        onClick={() => void connectSelectedRepo()}
+                        disabled={connectingRepo || !baseBranch}
+                        onClick={() => setWizardStep(3)}
                       >
                         <PlugZap size={15} />
-                        {connectingRepo ? "Connecting…" : "Connect Selected Repository"}
+                        {connectingRepo ? "Connecting…" : "Review selected repository"}
                       </Button>
                     )}
 
@@ -549,14 +522,14 @@ export function ProjectsDirectory({
                         onClick={() => void startGitHubAppInstall()}
                       >
                         <FolderGit2 size={15} />
-                        {connectingRepo ? "Redirecting to GitHub…" : "Connect GitHub App"}
+                        {connectingRepo ? "Redirecting to GitHub…" : "Authorize GitHub account"}
                       </Button>
                     )}
 
                     <Button
                       type="button"
                       variant="secondary"
-                      onClick={() => setWizardStep(3)}
+                      onClick={() => { setSelectedRepoId(""); setSelectedRepo(null); setWizardStep(3); }}
                     >
                       Continue without repository
                     </Button>
@@ -575,6 +548,16 @@ export function ProjectsDirectory({
 
           {wizardStep === 3 && createdProject && (
             <div className="form-stack">
+              <dl className="meta-kv">
+                <div><dt>Organization</dt><dd>{orgName}</dd></div>
+                <div><dt>Saved project</dt><dd>{createdProject.name} ({createdProject.key})</dd></div>
+                <div><dt>Description</dt><dd>{createdProject.description || "No description"}</dd></div>
+                <div><dt>Repository</dt><dd>{repoOverview?.repository?.fullName || selectedRepo?.fullName || "Connect later / no repository"}</dd></div>
+                {(baseBranch || repoOverview?.repository) && <div><dt>Base branch</dt><dd>{repoOverview?.repository?.baseBranch || baseBranch}</dd></div>}
+              </dl>
+              {selectedRepoId && !repoOverview?.repository && <Button type="button" disabled={connectingRepo || !baseBranch} onClick={() => void connectSelectedRepo()}>{connectingRepo ? "Connecting..." : "Confirm repository connection"}</Button>}
+              <Button type="button" variant="secondary" onClick={() => setWizardStep(2)}>Back to repository selection</Button>
+              <h3>Optional team assignments</h3>
               <div className="field-grid">
                 <label className="field-group">
                   Teammate

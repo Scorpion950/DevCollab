@@ -456,7 +456,7 @@ export function TaskAgentWorkspace({
                   className="field-input mono-input"
                   value={baseBranch}
                   onChange={(e) => setBaseBranch(e.target.value)}
-                  placeholder={capability.defaultBranch ?? "main"}
+                  placeholder={capability.defaultBranch ?? "Repository base branch"}
                   disabled={starting || !canStart}
                 />
               </label>

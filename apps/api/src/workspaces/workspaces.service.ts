@@ -251,6 +251,13 @@ export class WorkspacesService {
       throw new NotFoundException("Development workspace not found in this project.");
     }
 
+    if (ws.projectRepositoryId) {
+      const current = await this.db.prisma.projectRepository.findFirst({ where: {
+        id: ws.projectRepositoryId, organizationId: orgId, projectId, status: "CONNECTED", installation: { status: "ACTIVE" },
+      } });
+      if (!current) throw new ConflictException("This workspace belongs to an inactive repository connection. Create a new workspace for the current repository.");
+    }
+
     let collabRole: "OWNER" | "EDITOR" | "VIEWER" | null = null;
     if (ws.ownerId !== actorUserId && !projectContext.canManage) {
       collabRole = await this.resolveActiveCollabRole(actorUserId, ws.id);
@@ -314,6 +321,7 @@ export class WorkspacesService {
             owner: true,
             name: true,
             defaultBranch: true,
+            baseBranch: true,
             isPrivate: true,
             htmlUrl: true,
             status: true,
@@ -425,6 +433,7 @@ export class WorkspacesService {
             owner: repoRow.owner,
             name: repoRow.name,
             defaultBranch: repoRow.defaultBranch,
+            baseBranch: repoRow.baseBranch ?? repoRow.defaultBranch,
             isPrivate: repoRow.isPrivate,
             htmlUrl: repoRow.htmlUrl,
             status: repoRow.status,
@@ -563,11 +572,15 @@ export class WorkspacesService {
     const targetBranch =
       typeof body?.branch === "string" && body.branch.trim()
         ? body.branch.trim()
-        : repo.defaultBranch;
+        : repo.baseBranch ?? repo.defaultBranch;
 
     let baseCommitSha: string;
     let tarballBuffer: Buffer;
     try {
+      const verifiedRepo = await this.githubClient.getRepositoryById(repo.installation.githubInstallationId, repo.githubRepoId);
+      repo.owner = verifiedRepo.owner.login;
+      repo.name = verifiedRepo.name;
+      repo.fullName = verifiedRepo.full_name;
       const branchInfo = await this.githubClient.getBranch(
         repo.installation.githubInstallationId,
         repo.owner,
@@ -884,6 +897,10 @@ export class WorkspacesService {
         );
       }
 
+      const verifiedRepo = await this.githubClient.getRepositoryById(repo.installation.githubInstallationId, repo.githubRepoId);
+      repo.owner = verifiedRepo.owner.login;
+      repo.name = verifiedRepo.name;
+      repo.fullName = verifiedRepo.full_name;
       const tarballBuffer = await this.githubClient.downloadRepositoryTarball(
         repo.installation.githubInstallationId,
         repo.owner,
@@ -1496,6 +1513,7 @@ export class WorkspacesService {
             id: true,
             taskId: true,
             repoFullName: true,
+            projectRepositoryId: true,
             baseCommitSha: true,
             task: { select: { identifier: true } },
           },
@@ -1506,7 +1524,7 @@ export class WorkspacesService {
     if (!proposal) {
       throw new NotFoundException("AI proposal not found in this project.");
     }
-    if (proposal.run.repoFullName !== ws.repoFullName) {
+    if (proposal.run.projectRepositoryId !== ws.projectRepositoryId || proposal.run.repoFullName !== ws.repoFullName) {
       throw new ConflictException(
         `AI proposal targets repository ${proposal.run.repoFullName}, which does not match workspace ${ws.repoFullName}.`,
       );

@@ -23,11 +23,159 @@ const { privateKey: TEST_PEM } = generateKeyPairSync("rsa", {
   publicKeyEncoding: { type: "spki", format: "pem" },
 });
 
+async function setupAuthorizedProject(env, userId = "owner", key = "ONE") {
+  env.seedUser(userId, userId, `${userId}@example.com`);
+  const org = await env.orgs.createOrganization(userId, { name: `Organization ${userId}` });
+  const project = await env.projects.createProject(userId, "OWNER", org.id, { name: `Project ${key}`, key });
+  const start = await env.github.startInstallSession(userId, org.id, project.id);
+  const url = new URL(start.installUrl);
+  assert.equal(url.searchParams.get("code_challenge_method"), "S256");
+  await env.github.completeInstallCallback(userId, { state: url.searchParams.get("state"), code: userId });
+  return { org, project, userId };
+}
+
+test("User authorization intersection rejects forged installations/repositories and never shares another user's grant", async () => {
+  const env = createGitHubTestEnv();
+  const { org, project } = await setupAuthorizedProject(env);
+  const tokenRow = env.state.authorizations.get("owner");
+  assert.ok(tokenRow.encryptedToken);
+  assert.ok(!tokenRow.encryptedToken.includes("ghu_"));
+  assert.deepEqual(await env.github.listOrgInstallations(org.id, "unrelated"), []);
+  await assert.rejects(() => env.github.listInstallationRepositories(org.id, "77001", "unrelated"), /Authorize/);
+  await assert.rejects(() => env.github.connectRepository("owner", org.id, project.id, { githubInstallationId: "77001", githubRepoId: "999999" }), /cannot connect/);
+  const start = await env.github.startInstallSession("owner", org.id, project.id);
+  await assert.rejects(() => env.github.completeInstallCallback("owner", {
+    state: new URL(start.installUrl).searchParams.get("state"), code: "valid", installationId: "999999",
+  }), /cannot access/);
+  tokenRow.expiresAt = new Date(0);
+  await assert.rejects(() => env.github.connectRepository("owner", org.id, project.id, { githubInstallationId: "77001", githubRepoId: "55001" }), /Authorize/);
+});
+
+test("Cancellation, pending approval and revoked project permission preserve the project without attaching a repository", async () => {
+  const env = createGitHubTestEnv();
+  const { org, project } = await setupAuthorizedProject(env);
+  for (const action of ["cancel", "request"]) {
+    const start = await env.github.startInstallSession("owner", org.id, project.id, { install: true, returnToSetup: true });
+    const state = new URL(start.installUrl).searchParams.get("state");
+    const result = await env.github.completeInstallCallback("owner", { state, setupAction: action });
+    assert.equal(result.status, action === "cancel" ? "cancelled" : "pending");
+    assert.equal(result.returnToSetup, true);
+    await assert.rejects(() => env.github.completeInstallCallback("owner", { state, setupAction: action }), /invalid|already/);
+  }
+  const start = await env.github.startInstallSession("owner", org.id, project.id);
+  env.state.projects.get(project.id).status = "ARCHIVED";
+  await assert.rejects(() => env.github.completeInstallCallback("owner", { state: new URL(start.installUrl).searchParams.get("state"), code: "valid" }), /archived/i);
+  assert.equal(env.state.projects.size, 1);
+  assert.equal(env.state.projectRepos.size, 0);
+});
+
+test("Different projects and tenants keep repository identities; disconnect cancels work and replacement preserves history", async () => {
+  const env = createGitHubTestEnv();
+  const a = await setupAuthorizedProject(env, "owner_a", "AAA");
+  const b = await setupAuthorizedProject(env, "owner_b", "BBB");
+  const other = await env.projects.createProject(a.userId, "OWNER", a.org.id, { name: "Second project", key: "SEC" });
+  const repoPayload = (id) => ({ id, owner: { login: "acme-org" }, name: `repo-${id}`, full_name: `acme-org/repo-${id}`, default_branch: "develop", private: true, description: null, html_url: `https://github.com/acme-org/repo-${id}` });
+  env.client.listUserRepositories = async (token) => ({ repositories: token.endsWith("owner_a") ? [repoPayload(1), repoPayload(2)] : [repoPayload(3)] });
+  env.client.getRepositoryById = async (_inst, id) => repoPayload(Number(id));
+  env.client.listPullRequests = async () => [];
+  const connect = (ctx, id, projectId = ctx.project.id) => env.github.connectRepository(ctx.userId, ctx.org.id, projectId, { githubInstallationId: "77001", githubRepoId: String(id), baseBranch: "release" });
+  await assert.rejects(() => connect(a, 3), /cannot connect/);
+  const first = await connect(a, 1);
+  const second = await connect(a, 2, other.id);
+  const third = await connect(b, 3);
+  assert.equal(first.baseBranch, "release");
+  assert.equal(first.defaultBranch, "develop");
+  assert.deepEqual([first.githubRepoId, second.githubRepoId, third.githubRepoId], ["1", "2", "3"]);
+  await assert.rejects(() => connect(a, 2), /already associated/);
+  env.state.runs.set("old", { projectRepositoryId: first.id, status: "RUNNING" });
+  env.state.workspaces.set("old", { projectRepositoryId: first.id, status: "ACTIVE" });
+  await env.github.disconnectRepository(a.userId, a.org.id, a.project.id);
+  assert.equal(env.state.runs.get("old").status, "CANCELLED");
+  assert.equal(env.state.workspaces.get("old").status, "STOPPED");
+  assert.equal(env.state.projectRepos.get(first.id).status, "DISCONNECTED");
+  const replacement = await connect(a, 2);
+  assert.notEqual(first.id, replacement.id);
+  assert.equal(env.state.projectRepos.get(first.id).githubRepoId, "1");
+  assert.equal(env.state.projectRepos.get(third.id).status, "CONNECTED");
+});
+
+test("Project creation retries are idempotent and repository-free projects remain valid", async () => {
+  const env = createGitHubTestEnv();
+  env.seedUser("owner", "Owner", "owner@example.com");
+  const org = await env.orgs.createOrganization("owner", { name: "Create once" });
+  const body = { name: "Saved project", key: "SAVE", requestId: "12345678-1234-1234-1234-123456789012" };
+  const first = await env.projects.createProject("owner", "OWNER", org.id, body);
+  const retry = await env.projects.createProject("owner", "OWNER", org.id, body);
+  assert.equal(first.id, retry.id);
+  assert.equal(env.state.projects.size, 1);
+  assert.equal(env.state.projectRepos.size, 0);
+});
+
+test("A real installation ID is not proof of user access; installation setup rotates into PKCE authorization", async () => {
+  const env = createGitHubTestEnv({ noUserInstallations: true });
+  env.seedUser("owner", "Owner", "owner@example.com");
+  const org = await env.orgs.createOrganization("owner", { name: "Independent customer" });
+  const project = await env.projects.createProject("owner", "OWNER", org.id, { name: "Project", key: "SEC" });
+  const start = await env.github.startInstallSession("owner", org.id, project.id, { install: true });
+  const state = new URL(start.installUrl).searchParams.get("state");
+  const next = await env.github.completeInstallCallback("owner", { state, installationId: "77001" });
+  assert.equal(next.status, "authorize");
+  const authorization = new URL(next.authorizeUrl);
+  assert.notEqual(authorization.searchParams.get("state"), state);
+  assert.equal(authorization.searchParams.get("code_challenge_method"), "S256");
+  await assert.rejects(() => env.github.completeInstallCallback("owner", { state: authorization.searchParams.get("state"), code: "valid" }), /cannot access/);
+  assert.equal(env.state.orgInstallations.size, 0);
+});
+
+test("Repository search and selection reach beyond the first 300 authorized repositories", async () => {
+  const env = createGitHubTestEnv();
+  const { org, project } = await setupAuthorizedProject(env);
+  env.client.listUserRepositories = async (_token, _installation, page = 1) => ({
+    repositories: page < 4 ? Array.from({ length: 100 }, (_, i) => ({
+      id: page * 100 + i, owner: { login: "acme-org" }, name: `ordinary-${page}-${i}`,
+      full_name: `acme-org/ordinary-${page}-${i}`, default_branch: "trunk", private: true,
+      html_url: "https://github.com/acme-org/ordinary", description: null,
+    })) : [{ id: 55001, owner: { login: "acme-org" }, name: "devcollab-demo",
+      full_name: "acme-org/devcollab-demo", default_branch: "develop", private: true,
+      html_url: "https://github.com/acme-org/devcollab-demo", description: null }],
+  });
+  const found = await env.github.listInstallationRepositories(org.id, "77001", "owner", 1, "devcollab-demo");
+  assert.equal(found.length, 1);
+  assert.equal(found[0].githubRepoId, "55001");
+  const connected = await env.github.connectRepository("owner", org.id, project.id, { githubInstallationId: "77001", githubRepoId: "55001" });
+  assert.equal(connected.baseBranch, "develop");
+});
+
+test("Failed webhook delivery can retry; repository events require installation scope and preserve disconnected rows", async () => {
+  const env = createGitHubTestEnv();
+  const { org, project } = await setupAuthorizedProject(env);
+  await env.github.connectRepository("owner", org.id, project.id, { githubInstallationId: "77001", githubRepoId: "55001" });
+  const repo = [...env.state.projectRepos.values()][0];
+  const body = { action: "renamed", installation: { id: 77001 }, repository: {
+    id: 55001, owner: { login: "acme-org" }, name: "renamed", full_name: "acme-org/renamed", private: false,
+    default_branch: "trunk", html_url: "https://github.com/acme-org/renamed",
+  } };
+  const signed = env.signWebhook(body);
+  env.state.webhookDeliveries.set("retry-delivery", { deliveryId: "retry-delivery", status: "FAILED" });
+  await env.github.processWebhook({ deliveryId: "retry-delivery", event: "repository", rawBody: signed.rawBody, signature256: signed.sig });
+  assert.equal(repo.fullName, "acme-org/renamed");
+  assert.equal(repo.defaultBranch, "trunk");
+  assert.equal(repo.baseBranch, "main");
+  await env.github.disconnectRepository("owner", org.id, project.id);
+  const removed = env.signWebhook({ action: "removed", installation: { id: 77001 }, repositories_removed: [{ id: 55001 }] });
+  await env.github.processWebhook({ deliveryId: "removed-delivery", event: "installation_repositories", rawBody: removed.rawBody, signature256: removed.sig });
+  assert.equal(repo.status, "DISCONNECTED");
+});
+
 function createGitHubTestEnv(options = {}) {
   let seq = 1;
   const nextId = (prefix) => `${prefix}_${seq++}`;
   const state = {
     users: new Map(),
+    authorizations: new Map(),
+    runs: new Map(),
+    workspaces: new Map(),
+    sessions: new Map(),
     organizations: new Map(),
     memberships: new Map(),
     invitations: new Map(),
@@ -84,7 +232,31 @@ function createGitHubTestEnv(options = {}) {
     return true;
   }
 
+  const updateScoped = (rows, where, data) => {
+    let count = 0;
+    for (const row of rows.values()) {
+      if (where.projectRepositoryId && row.projectRepositoryId !== where.projectRepositoryId) continue;
+      if (where.status?.in && !where.status.in.includes(row.status)) continue;
+      if (typeof where.status === "string" && row.status !== where.status) continue;
+      Object.assign(row, data); count++;
+    }
+    return { count };
+  };
   const prisma = {
+    gitHubUserAuthorization: {
+      findUnique: async ({ where }) => state.authorizations.get(where.userId) ?? null,
+      upsert: async ({ where, create, update }) => {
+        const row = state.authorizations.get(where.userId);
+        if (row) Object.assign(row, update); else state.authorizations.set(where.userId, create);
+        return row ?? create;
+      },
+      deleteMany: async ({ where }) => {
+        for (const [id, row] of state.authorizations) if (id === where.userId || row.githubUserId === where.githubUserId) state.authorizations.delete(id);
+      },
+    },
+    agentRun: { findFirst: async () => null, updateMany: async ({ where, data }) => updateScoped(state.runs, where, data) },
+    devWorkspace: { updateMany: async ({ where, data }) => updateScoped(state.workspaces, where, data) },
+    collabSession: { updateMany: async ({ where, data }) => updateScoped(state.sessions, where, data) },
     user: {
       findUnique: async ({ where }) => {
         if (where.id) return state.users.get(where.id) ?? null;
@@ -166,7 +338,10 @@ function createGitHubTestEnv(options = {}) {
       },
     },
     project: {
-      findUnique: async () => null,
+      findUnique: async ({ where }) => [...state.projects.values()].find((p) =>
+        where.creationRequestId ? p.creationRequestId === where.creationRequestId :
+        where.organizationId_key ? p.organizationId === where.organizationId_key.organizationId && p.key === where.organizationId_key.key :
+        where.organizationId_slug ? p.organizationId === where.organizationId_slug.organizationId && p.slug === where.organizationId_slug.slug : p.id === where.id) ?? null,
       findUniqueOrThrow: async ({ where, include }) => prisma.project.findFirst({ where, include }),
       findFirst: async ({ where, include }) => {
         for (const p of state.projects.values()) {
@@ -395,6 +570,7 @@ function createGitHubTestEnv(options = {}) {
       updateMany: async ({ where, data }) => {
         let count = 0;
         for (const r of state.projectRepos.values()) {
+          if (where.id && r.id !== where.id) continue;
           if (where.installationId && r.installationId !== where.installationId) continue;
           if (where.githubRepoId?.in && !where.githubRepoId.in.includes(r.githubRepoId)) continue;
           if (where.status?.in && !where.status.in.includes(r.status)) continue;
@@ -571,6 +747,11 @@ function createGitHubTestEnv(options = {}) {
       },
     },
     gitHubWebhookDelivery: {
+      updateMany: async ({ where, data }) => {
+        const row = state.webhookDeliveries.get(where.deliveryId);
+        if (!row || row.status !== where.status) return { count: 0 };
+        Object.assign(row, data); return { count: 1 };
+      },
       create: async ({ data }) => {
         if (state.webhookDeliveries.has(data.deliveryId)) {
           throw Object.assign(new Error("Unique"), { code: "P2002" });
@@ -601,6 +782,7 @@ function createGitHubTestEnv(options = {}) {
           },
   });
 
+  mockConfigService.requireUserAuthorizationConfig = () => ({ clientId: "test-client", clientSecret: "test-secret", callbackUrl: "http://localhost:3000/api/workspace/integrations/github/callback", encryptionKey: Buffer.alloc(32, 7) });
   const client = new GitHubAppClientService(mockConfigService);
   let ghRevoked = false;
   let headSha = "sha_v1_initial";
@@ -639,7 +821,16 @@ function createGitHubTestEnv(options = {}) {
   ];
 
   client.setTransportForTesting({
-    async request(url) {
+    async request(url, init) {
+      if (url.endsWith("/login/oauth/access_token")) {
+        const body = JSON.parse(init.body);
+        assert.ok(body.code_verifier);
+        return { status: 200, headers: { get: () => null }, json: { access_token: `ghu_test_${body.code}`, expires_in: 28800 } };
+      }
+      if (url.endsWith("/user")) return { status: 200, headers: { get: () => null }, json: { id: 123 } };
+      if (url.includes("/user/installations?")) return { status: 200, headers: { get: () => null }, json: { installations: options.noUserInstallations ? [] : [{ id: 77001, app_id: 999001, account: { login: "acme-org", type: "Organization" } }] } };
+      if (url.includes("/branches/")) return { status: 200, headers: { get: () => null }, json: { name: decodeURIComponent(url.split("/branches/")[1]), commit: { sha: "a".repeat(40) } } };
+      if (url.includes("/branches?")) return { status: 200, headers: { get: () => null }, json: [{ name: "develop" }, { name: "main" }] };
       if (ghRevoked && !url.includes("/app/installations/")) {
         return { status: 403, headers: { get: () => null }, json: { message: "Bad credentials / revoked" } };
       }
@@ -649,7 +840,7 @@ function createGitHubTestEnv(options = {}) {
           : {
               status: 200,
               headers: { get: () => null },
-              json: { id: 77001, account: { login: "acme-org", type: "Organization", avatar_url: null } },
+              json: { id: 77001, app_id: 999001, account: { login: "acme-org", type: "Organization", avatar_url: null } },
             };
       }
       if (url.endsWith("/app/installations/77001/access_tokens")) {
@@ -659,7 +850,7 @@ function createGitHubTestEnv(options = {}) {
           json: { token: "ghs_short_lived_mock_token", expires_at: new Date(Date.now() + 3600_000).toISOString() },
         };
       }
-      if (url.includes("/installation/repositories")) {
+      if ((url.includes("/installation/repositories") || url.includes("/user/installations/77001/repositories"))) {
         return {
           status: 200,
           headers: { get: () => null },
@@ -680,7 +871,7 @@ function createGitHubTestEnv(options = {}) {
           },
         };
       }
-      if (url.endsWith("/repos/acme-org/devcollab-demo")) {
+      if ((url.endsWith("/repos/acme-org/devcollab-demo") || url.endsWith("/repositories/55001"))) {
         return {
           status: 200,
           headers: { get: () => null },
@@ -857,19 +1048,20 @@ test("GitHub App install flow, PM vs Member RBAC, private repo connect, cross-or
 
   // Different user (u_outsider) cannot steal or consume u_pm's state token
   await assert.rejects(
-    () => env.github.completeInstallCallback("u_outsider", { state: stateParam, installationId: "77001" }),
+    () => env.github.completeInstallCallback("u_outsider", { state: stateParam, code: "valid-code", installationId: "77001" }),
     (err) => err.getStatus() === 403,
   );
 
   // PM completes callback cleanly, single-use replay rejected
   const cb = await env.github.completeInstallCallback("u_pm", {
     state: stateParam,
+    code: "valid-code",
     installationId: "77001",
     setupAction: "install",
   });
   assert.equal(cb.status, "ready");
   await assert.rejects(
-    () => env.github.completeInstallCallback("u_pm", { state: stateParam, installationId: "77001" }),
+    () => env.github.completeInstallCallback("u_pm", { state: stateParam, code: "valid-code", installationId: "77001" }),
     (err) => err.getStatus() === 400,
   );
 
@@ -929,7 +1121,7 @@ test("Internal review comments, version staleness, separate decisions, task link
 
   const start = await env.github.startInstallSession("u_owner", org.id, proj.id);
   const stateParam = new URL(start.installUrl).searchParams.get("state");
-  await env.github.completeInstallCallback("u_owner", { state: stateParam, installationId: "77001" });
+  await env.github.completeInstallCallback("u_owner", { state: stateParam, code: "valid-code", installationId: "77001" });
   await env.github.connectRepository("u_owner", org.id, proj.id, { githubInstallationId: "77001", githubRepoId: "55001" });
 
   // Dev comments on a specific file + line, records internal approval, and links PR #42 to task
@@ -1137,6 +1329,7 @@ test("GitHub App slug validation, safe URL normalization, private key PEM format
     // Valid slug + quoted escaped PEM parses cleanly and generates valid install URL
     process.env.GITHUB_APP_SLUG = "https://github.com/settings/apps/devcollab-scorpion950";
     const goodCfg = new GitHubConfigService();
+    goodCfg.requireUserAuthorizationConfig = () => ({ clientId: "test-client", clientSecret: "test-secret", callbackUrl: "http://localhost:3000/api/workspace/integrations/github/callback", encryptionKey: Buffer.alloc(32, 7) });
     const goodStatus = goodCfg.getStatus();
     assert.equal(goodStatus.configured, true);
     assert.equal(goodStatus.appSlug, "devcollab-scorpion950");
@@ -1153,7 +1346,7 @@ test("GitHub App slug validation, safe URL normalization, private key PEM format
     // Wire real GitHubConfigService with normalized URL slug and mocked DB/authz
     const ghClient = new GitHubAppClientService(goodCfg);
     const ghService = new GitHubService({ prisma: env.prisma }, env.authz, goodCfg, ghClient);
-    const installStart = await ghService.startInstallSession("u_owner", org.id, proj.id);
+    const installStart = await ghService.startInstallSession("u_owner", org.id, proj.id, { install: true });
     assert.match(
       installStart.installUrl,
       /^https:\/\/github\.com\/apps\/devcollab-scorpion950\/installations\/new\?state=[^&/]+$/,
@@ -1175,7 +1368,7 @@ test("GitHub App slug validation, safe URL normalization, private key PEM format
     );
     await assert.rejects(
       () => poisonedService.startInstallSession("u_owner", org.id, proj.id),
-      /GITHUB_APP_SLUG is invalid/i,
+      /Invalid GitHub App configuration/i,
     );
 
     // Replay, expiry, & actor binding on callback

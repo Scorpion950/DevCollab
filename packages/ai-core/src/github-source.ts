@@ -249,13 +249,16 @@ export class GitHubSourceClient {
     path: string,
     token: string,
     method: "GET" | "POST" = "GET",
+    body?: object,
   ): Promise<T> {
     const url = `${this.apiBaseUrl}${path.startsWith("/") ? path : `/${path}`}`;
     const response = await this.jsonTransport.request<T & { message?: string }>(url, {
       method,
+      body: body ? JSON.stringify(body) : undefined,
       headers: {
         Authorization: `Bearer ${token}`,
         Accept: "application/vnd.github+json",
+        "Content-Type": "application/json",
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "DevCollab-GitHubApp",
       },
@@ -275,8 +278,9 @@ export class GitHubSourceClient {
     throw new GitHubSourceApiError(message, response.status, rateLimited, revokedOrNotFound);
   }
 
-  async getInstallationToken(githubInstallationId: string): Promise<string> {
-    const cached = this.tokenCache.get(githubInstallationId);
+  async getInstallationToken(githubInstallationId: string, repository?: string, repositoryId?: string): Promise<string> {
+    const cacheKey = `${githubInstallationId}:${repositoryId ? `id:${repositoryId}` : repository ?? "*"}`;
+    const cached = this.tokenCache.get(cacheKey);
     if (cached && cached.expiresAtMs > Date.now() + 60_000) {
       return cached.token;
     }
@@ -285,14 +289,16 @@ export class GitHubSourceClient {
       `/app/installations/${encodeURIComponent(githubInstallationId)}/access_tokens`,
       jwt,
       "POST",
+      { ...(repositoryId ? { repository_ids: [Number(repositoryId)] } : repository ? { repositories: [repository] } : {}), permissions: { contents: "read", metadata: "read", pull_requests: "read" } },
     );
     const expiresAtMs = payload.expires_at ? Date.parse(payload.expires_at) : Date.now() + 50 * 60_000;
-    this.tokenCache.set(githubInstallationId, { token: payload.token, expiresAtMs });
+    this.tokenCache.set(cacheKey, { token: payload.token, expiresAtMs });
     return payload.token;
   }
 
   private async requestAsInstallation<T>(githubInstallationId: string, path: string): Promise<T> {
-    const token = await this.getInstallationToken(githubInstallationId);
+    const repository = /^\/repos\/[^/]+\/([^/?]+)/.exec(path)?.[1];
+    const token = await this.getInstallationToken(githubInstallationId, repository ? decodeURIComponent(repository) : undefined);
     try {
       return await this.requestGitHub<T>(path, token, "GET");
     } catch (error) {
@@ -300,10 +306,18 @@ export class GitHubSourceClient {
         error instanceof GitHubSourceApiError &&
         (error.status === 401 || error.revokedOrNotFound)
       ) {
-        this.tokenCache.delete(githubInstallationId);
+        for (const key of this.tokenCache.keys()) { if (key.startsWith(`${githubInstallationId}:`)) this.tokenCache.delete(key); }
       }
       throw error;
     }
+  }
+
+  async getRepositoryById(installationId: string, repositoryId: string) {
+    if (!/^[1-9][0-9]*$/.test(repositoryId) || !Number.isSafeInteger(Number(repositoryId))) throw new Error("Invalid stable GitHub repository ID.");
+    const token = await this.getInstallationToken(installationId, undefined, repositoryId);
+    const repo = await this.requestGitHub<{ id: number; owner: { login: string }; name: string; full_name: string }>(`/repositories/${repositoryId}`, token);
+    if (String(repo.id) !== repositoryId) throw new Error("GitHub repository identity mismatch.");
+    return repo;
   }
 
   async getBranch(
@@ -357,7 +371,7 @@ export class GitHubSourceClient {
     ref: string,
     maxBytes = 25 * 1024 * 1024,
   ): Promise<Buffer> {
-    const token = await this.getInstallationToken(githubInstallationId);
+    const token = await this.getInstallationToken(githubInstallationId, repo);
     const url = `${this.apiBaseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tarball/${encodeURIComponent(ref)}`;
     const allowedOrigins = Array.from(
       new Set([new URL(this.apiBaseUrl).origin, "https://codeload.github.com"]),
@@ -379,7 +393,7 @@ export class GitHubSourceClient {
         error instanceof GitHubSourceApiError &&
         (error.status === 401 || error.revokedOrNotFound)
       ) {
-        this.tokenCache.delete(githubInstallationId);
+        for (const key of this.tokenCache.keys()) { if (key.startsWith(`${githubInstallationId}:`)) this.tokenCache.delete(key); }
       }
       throw error;
     }

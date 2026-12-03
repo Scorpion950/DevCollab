@@ -1,7 +1,7 @@
 import "server-only";
 
 export function repositoryUrl(): string | undefined {
-  const value = process.env.GITHUB_REPOSITORY_URL;
+  const value = process.env.DEVCOLLAB_SOURCE_REPOSITORY_URL;
   if (!value) return;
   try {
     const url = new URL(value);

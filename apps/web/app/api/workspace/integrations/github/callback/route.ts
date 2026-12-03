@@ -24,20 +24,24 @@ export async function GET(request: Request) {
   }
 
   const res = await apiUserFetch<{
-    status: "ready" | "cancelled";
+    status: "ready" | "cancelled" | "pending" | "authorize";
+    authorizeUrl?: string;
+    returnToSetup?: boolean;
     organizationId: string;
     projectId: string;
     installation?: GitHubInstallationDto;
   }>(session.user.id, "/integrations/github/callback", {
     method: "POST",
-    body: { state, installationId, setupAction },
+    body: { state, installationId, setupAction, code: url.searchParams.get("code"), error: url.searchParams.get("error") },
   });
 
   if (!res.ok) {
     const fallback = new URL("/app/projects", origin);
-    fallback.searchParams.set("githubError", res.message.slice(0, 140));
+    fallback.searchParams.set("githubError", "Authorization could not be completed. Your saved project is available below; open Repository to retry.");
     return NextResponse.redirect(fallback);
   }
+
+  if (res.data.status === "authorize" && res.data.authorizeUrl) return NextResponse.redirect(res.data.authorizeUrl);
 
   const cookieStore = await cookies();
   cookieStore.set(ACTIVE_ORG_COOKIE, res.data.organizationId, {
@@ -48,12 +52,14 @@ export async function GET(request: Request) {
     secure: process.env.NODE_ENV === "production" && origin.startsWith("https://"),
   });
 
-  const dest = new URL(`/app/projects/${encodeURIComponent(res.data.projectId)}/repository`, origin);
+  const dest = new URL(res.data.returnToSetup ? `/app/projects?setupProject=${encodeURIComponent(res.data.projectId)}` : `/app/projects/${encodeURIComponent(res.data.projectId)}/repository`, origin);
   if (res.data.status === "cancelled") {
     dest.searchParams.set("setup", "cancelled");
-  } else if (res.data.installation) {
+  } else if (res.data.status === "pending") {
+    dest.searchParams.set("setup", "pending");
+  } else {
     dest.searchParams.set("setup", "select");
-    dest.searchParams.set("installationId", res.data.installation.githubInstallationId);
+
   }
   return NextResponse.redirect(dest);
 }

@@ -413,6 +413,7 @@ export interface ProjectRepositorySummaryDto {
   owner: string;
   name: string;
   defaultBranch: string;
+  baseBranch?: string;
   isPrivate: boolean;
   htmlUrl: string;
   status: RepositoryConnectionStatus;
@@ -538,6 +539,7 @@ export interface PullRequestSummaryDto {
 }
 
 export interface ProjectRepositoryOverviewDto {
+  authorizationError?: string | null;
   githubApp: GitHubAppConfigStatusDto;
   repository: ProjectRepositoryDto | null;
   installations: GitHubInstallationDto[];

@@ -456,6 +456,7 @@ test("Worker processor claims queued run atomically, runs planning -> approved e
   ]);
 
   const fakeGitHub = {
+    getRepositoryById: async () => ({ owner: { login: "acme" }, name: "core-api" }),
     getTree: async () => ({
       sha: "sha_deadbeef",
       tree: [

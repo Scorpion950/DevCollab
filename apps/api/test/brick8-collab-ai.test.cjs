@@ -101,6 +101,7 @@ function createBrick8MockDb() {
   };
 
   const prisma = {
+    projectRepository: { findFirst: async ({ where }) => where.id === "repo_1" ? { id: "repo_1", status: "CONNECTED" } : null },
     $transaction: async (fn) => fn(prisma),
     organizationMembership: {
       findMany: async ({ where }) => {

@@ -8,6 +8,7 @@ datasource db {
   provider = "postgresql"
 }
 model User {
+  githubAuthorization GitHubUserAuthorization?
   id                   String                   @id @default(cuid())
   name                 String?
   email                String                   @unique
@@ -239,6 +240,7 @@ model OrganizationInvitation {
 }
 
 model Project {
+  creationRequestId String? @unique
   id              String                  @id @default(cuid())
   organizationId  String
   name            String
@@ -536,11 +538,26 @@ model GitHubInstallSession {
   projectId      String
   expiresAt      DateTime
   consumedAt     DateTime?
+  codeVerifier   String?
+  expectedInstallationId String?
+  returnToSetup  Boolean @default(false)
   createdAt      DateTime     @default(now())
   user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   project        Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
+  @@index([expiresAt])
+}
+
+model GitHubUserAuthorization {
+  userId         String   @id
+  githubUserId   String
+  encryptedToken String   @db.Text
+  expiresAt      DateTime
+  updatedAt      DateTime @updatedAt
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([githubUserId])
   @@index([expiresAt])
 }
 
@@ -554,6 +571,7 @@ model ProjectRepository {
   name           String
   fullName       String
   defaultBranch  String
+  baseBranch     String?
   description    String?                    @db.Text
   htmlUrl        String
   isPrivate      Boolean                    @default(false)

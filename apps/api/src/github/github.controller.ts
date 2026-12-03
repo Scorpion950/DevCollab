@@ -2,6 +2,10 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Catch,
+  UseFilters,
+  type ArgumentsHost,
+  type ExceptionFilter,
   Delete,
   ForbiddenException,
   Get,
@@ -26,8 +30,17 @@ import { ProjectAccessGuard } from "../authorization/project-access.guard";
 import { requirePositiveIntParam, requireRequiredId } from "../common/validation";
 import { WriteRateLimitGuard } from "../common/write-rate-limit.guard";
 import { InternalIdentityGuard, type IdentityRequest } from "../users/identity.guard";
+import { GitHubApiError } from "./github-app-client.service";
 import { GitHubService } from "./github.service";
 
+@Catch(GitHubApiError)
+class GitHubApiExceptionFilter implements ExceptionFilter {
+  catch(error: GitHubApiError, host: ArgumentsHost) {
+    host.switchToHttp().getResponse().status(error.status).json({ statusCode: error.status, message: error.message });
+  }
+}
+
+@UseFilters(GitHubApiExceptionFilter)
 @Controller("organizations/:orgId/projects/:projectId/github")
 @UseGuards(InternalIdentityGuard, OrgAccessGuard, ProjectAccessGuard)
 export class ProjectGitHubController {
@@ -42,36 +55,51 @@ export class ProjectGitHubController {
     @Param("projectId") projectId: string,
   ) {
     if (!request.userId || !request.projectContext) throw new UnauthorizedException();
-    return this.github.getRepositoryOverview(orgId, projectId, request.projectContext.canManage);
+    return this.github.getRepositoryOverview(orgId, projectId, request.projectContext.canManage, request.userId);
   }
 
   @Get("installations")
   @RequireProjectAccess("manage")
   @Header("Cache-Control", "private, no-store")
-  async listInstallations(@Param("orgId") orgId: string) {
-    return this.github.listOrgInstallations(orgId);
+  async listInstallations(@Req() request: ScopedRequest, @Param("orgId") orgId: string) {
+    return this.github.listOrgInstallations(orgId, request.userId);
   }
 
   @Post("install/start")
   @RequireProjectAccess("manage")
   @UseGuards(WriteRateLimitGuard)
   async startInstall(
+    @Body() body: { install?: boolean; returnToSetup?: boolean },
     @Req() request: ScopedRequest,
     @Param("orgId") orgId: string,
     @Param("projectId") projectId: string,
   ) {
     if (!request.userId) throw new UnauthorizedException();
-    return this.github.startInstallSession(request.userId, orgId, projectId);
+    return this.github.startInstallSession(request.userId, orgId, projectId, { install: body?.install === true, returnToSetup: body?.returnToSetup === true });
   }
 
   @Get("installations/:installationId/repositories")
   @RequireProjectAccess("manage")
   @Header("Cache-Control", "private, no-store")
   async listRepositories(
+    @Req() request: ScopedRequest,
+    @Query("search") search: string | undefined,
+    @Query("page") page: string | undefined,
     @Param("orgId") orgId: string,
     @Param("installationId") installationId: string,
   ) {
-    return this.github.listInstallationRepositories(orgId, installationId);
+    if (!request.userId) throw new UnauthorizedException();
+    return this.github.listInstallationRepositories(orgId, installationId, request.userId, requirePositiveIntParam(page || "1", "page"), search);
+  }
+
+  @Get("installations/:installationId/repositories/:repoId/branches")
+  @RequireProjectAccess("manage")
+  @Header("Cache-Control", "private, no-store")
+  async listBranches(@Req() request: ScopedRequest, @Param("orgId") orgId: string,
+    @Param("installationId") installationId: string, @Param("repoId") repoId: string,
+    @Query("page") page?: string) {
+    if (!request.userId) throw new UnauthorizedException();
+    return this.github.listRepositoryBranches(request.userId, orgId, installationId, repoId, requirePositiveIntParam(page || "1", "page"));
   }
 
   @Post("connect")
@@ -81,7 +109,7 @@ export class ProjectGitHubController {
     @Req() request: ScopedRequest,
     @Param("orgId") orgId: string,
     @Param("projectId") projectId: string,
-    @Body() body: { githubInstallationId?: unknown; githubRepoId?: unknown },
+    @Body() body: { githubInstallationId?: unknown; githubRepoId?: unknown; baseBranch?: unknown },
   ) {
     if (!request.userId) throw new UnauthorizedException();
     return this.github.connectRepository(request.userId, orgId, projectId, body ?? {});
@@ -329,6 +357,7 @@ export class ProjectGitHubController {
   }
 }
 
+@UseFilters(GitHubApiExceptionFilter)
 @Controller("integrations/github")
 export class GitHubIntegrationsController {
   constructor(private readonly github: GitHubService) {}
@@ -337,7 +366,7 @@ export class GitHubIntegrationsController {
   @UseGuards(InternalIdentityGuard)
   async completeCallback(
     @Req() request: IdentityRequest,
-    @Body() body: { state?: unknown; installationId?: unknown; setupAction?: unknown },
+    @Body() body: { state?: unknown; installationId?: unknown; setupAction?: unknown; code?: unknown; error?: unknown },
   ) {
     if (!request.userId) throw new UnauthorizedException();
     return this.github.completeInstallCallback(request.userId, body ?? {});

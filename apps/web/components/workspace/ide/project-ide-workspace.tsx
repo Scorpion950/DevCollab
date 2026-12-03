@@ -173,7 +173,7 @@ export function ProjectIdeWorkspace({
   const [newWsOpen, setNewWsOpen] = useState(initialOverview.workspaces.length === 0);
   const [newWsName, setNewWsName] = useState("");
   const [newWsBranch, setNewWsBranch] = useState(
-    initialOverview.project.repositorySummary?.defaultBranch ?? "main",
+    initialOverview.project.repositorySummary?.baseBranch ?? initialOverview.project.repositorySummary?.defaultBranch ?? "",
   );
   const [newWsTaskId, setNewWsTaskId] = useState(initialTaskId ?? "");
   const [creatingWs, setCreatingWs] = useState(false);
@@ -1529,7 +1529,7 @@ export function ProjectIdeWorkspace({
                   className="field-input mono-input"
                   value={newWsBranch}
                   onChange={(e) => setNewWsBranch(e.target.value)}
-                  placeholder="main"
+                  placeholder="Repository base branch"
                   required
                 />
               </label>
