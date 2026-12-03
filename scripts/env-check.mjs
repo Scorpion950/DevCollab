@@ -307,8 +307,12 @@ if (ghSlugParsed.error) {
 }
 const ghSlug = ghSlugParsed.slug || "";
 const ghPemRaw = (apiEnv.map.get("GITHUB_APP_PRIVATE_KEY") || "").replace(/\\n/g, "\n").trim();
+const ghClientId = apiEnv.map.get("GITHUB_APP_CLIENT_ID") || "";
+const ghClientSecret = apiEnv.map.get("GITHUB_APP_CLIENT_SECRET") || "";
+const ghCallbackUrl = apiEnv.map.get("GITHUB_APP_CALLBACK_URL") || "";
+const ghTokenEncKey = apiEnv.map.get("GITHUB_TOKEN_ENCRYPTION_KEY") || "";
 let ghAppStatus = "not configured (optional manual external setup)";
-if (ghId || ghSlugRaw || ghPemRaw) {
+if (ghId || ghSlugRaw || ghPemRaw || ghClientId || ghClientSecret) {
   let pemValid = false;
   if (ghPemRaw) {
     try {
@@ -318,8 +322,20 @@ if (ghId || ghSlugRaw || ghPemRaw) {
       pemValid = false;
     }
   }
-  if (ghId && ghSlug && !ghSlugParsed.error && pemValid) {
+  const missingOauth = [];
+  if (!ghClientId) missingOauth.push("GITHUB_APP_CLIENT_ID");
+  if (!ghClientSecret) missingOauth.push("GITHUB_APP_CLIENT_SECRET");
+  if (!ghCallbackUrl || !isValidHttpUrl(ghCallbackUrl)) missingOauth.push("GITHUB_APP_CALLBACK_URL");
+  if (!ghTokenEncKey || ghTokenEncKey.length < 32 || isPlaceholder(ghTokenEncKey)) {
+    missingOauth.push("GITHUB_TOKEN_ENCRYPTION_KEY");
+  }
+  if (ghId && ghSlug && !ghSlugParsed.error && pemValid && missingOauth.length === 0) {
     ghAppStatus = "configured";
+  } else if (ghId && ghSlug && !ghSlugParsed.error && pemValid) {
+    warnings.push(
+      `GitHub App OAuth / per-project authorization is incomplete (${missingOauth.join(", ")} missing/invalid).`,
+    );
+    ghAppStatus = "app keys valid; missing OAuth/encryption vars";
   } else {
     warnings.push("GitHub App configuration is incomplete or invalid (check ID, slug, or private key PEM).");
     ghAppStatus = "partially configured (invalid/missing fields)";

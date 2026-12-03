@@ -4,7 +4,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArchiveRestore,
-  CircleAlert,
   Columns3,
   List,
   ListTodo,
@@ -25,6 +24,7 @@ import type {
   TaskSummaryDto,
 } from "@devcollab/shared";
 import { Button } from "@/components/ui/button";
+import { StatusBanner } from "../ui/status-banner";
 import { ConfirmDialog } from "./confirm-dialog";
 import { ProjectSubnav } from "./project-subnav";
 import {
@@ -529,9 +529,10 @@ export function ProjectTasksWorkspace({
       </header>
 
       {!canEditProject && (
-        <p className="banner banner-neutral" role="status">
-          This project is archived. Tasks can be viewed, but creating or updating tasks is disabled.
-        </p>
+        <StatusBanner
+          variant="info"
+          message="This project is archived. Tasks can be viewed, but creating or updating tasks is disabled."
+        />
       )}
 
       <section className="task-toolbar" aria-label="Search and filter tasks">
@@ -655,19 +656,11 @@ export function ProjectTasksWorkspace({
       </section>
 
       {boardError && (
-        <p className="banner banner-error" role="alert">
-          <span className="inline-actions">
-            <CircleAlert size={16} />
-            {boardError}
-          </span>
-          <button
-            type="button"
-            className="text-action-link"
-            onClick={() => setBoardError(null)}
-          >
-            Dismiss
-          </button>
-        </p>
+        <StatusBanner
+          variant="error"
+          message={boardError}
+          onDismiss={() => setBoardError(null)}
+        />
       )}
 
       {tasks.length === 0 && !loadingList && view === "list" ? (
@@ -748,12 +741,15 @@ export function ProjectTasksWorkspace({
         ) : (
           <section aria-label="Kanban board" aria-busy={loadingList}>
             {tasks.length === 0 && !hasFilters && canManageTasks && (
-              <div className="banner banner-neutral" style={{ marginBottom: "1rem" }}>
-                <span>No tasks yet. Create your first task or drag cards between columns as work progresses.</span>
-                <Button type="button" size="compact" onClick={() => setCreateOpen(true)}>
-                  <Plus size={14} /> Create task
-                </Button>
-              </div>
+              <StatusBanner
+                variant="info"
+                message="No tasks yet. Create your first task or drag cards between columns as work progresses."
+                action={
+                  <Button type="button" size="compact" onClick={() => setCreateOpen(true)}>
+                    <Plus size={14} /> Create task
+                  </Button>
+                }
+              />
             )}
             <div className="kanban-board-scroll">
               <div className="kanban-board">
@@ -1225,12 +1221,7 @@ export function ProjectTasksWorkspace({
               </label>
 
               {createError && (
-                <p className="banner banner-error" role="alert">
-                  <span className="inline-actions">
-                    <CircleAlert size={16} />
-                    {createError}
-                  </span>
-                </p>
+                <StatusBanner variant="error" message={createError} />
               )}
 
               <div className="inline-actions" style={{ justifyContent: "flex-end" }}>
@@ -1280,9 +1271,7 @@ export function ProjectTasksWorkspace({
                     <X size={18} />
                   </button>
                 </div>
-                <p className="banner banner-error" role="alert">
-                  {detailError}
-                </p>
+                <StatusBanner variant="error" message={detailError} />
                 <Link href={`/app/projects/${project.id}/tasks`} className="field-hint">
                   Back to project tasks
                 </Link>

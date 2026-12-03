@@ -4,14 +4,11 @@ import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
-  AlertTriangle,
   Archive,
   Bot,
   Camera,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
-  CircleAlert,
   Code2,
   FileCode2,
   FilePlus,
@@ -22,11 +19,11 @@ import {
   GitBranch,
   GitCommitHorizontal,
   GitCompare,
-  HardDrive,
   Loader2,
-  Menu,
   Minus,
+  MoreHorizontal,
   PanelBottom,
+  PanelLeft,
   PanelRight,
   Pencil,
   Play,
@@ -58,6 +55,7 @@ import type {
   WorkspaceTreeEntryDto,
 } from "@devcollab/shared";
 import { Button } from "@/components/ui/button";
+import { StatusBanner } from "../../ui/status-banner";
 import { ConfirmDialog } from "../confirm-dialog";
 import { formatDateTime, TaskPriorityBadge, TaskStatusBadge } from "../task-badges";
 import type { CollabDocHandle, RemoteCollabPeer } from "./collab-client";
@@ -183,7 +181,6 @@ export function ProjectIdeWorkspace({
   const [treeEntries, setTreeEntries] = useState<WorkspaceTreeEntryDto[]>([]);
   const [treeLoading, setTreeLoading] = useState(false);
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
-  const [mobileExplorerOpen, setMobileExplorerOpen] = useState(false);
 
   // File operation dialog/forms
   const [fsDialog, setFsDialog] = useState<{
@@ -217,6 +214,7 @@ export function ProjectIdeWorkspace({
   const [leftWidth, setLeftWidth] = useState(275);
   const [rightWidth, setRightWidth] = useState(340);
   const [bottomHeight, setBottomHeight] = useState(235);
+  const [showLeftPanel, setShowLeftPanel] = useState(true);
   const [showBottom, setShowBottom] = useState(true);
   const [bottomTab, setBottomTab] = useState<"terminal" | "output">("terminal");
   const [showRightPanel, setShowRightPanel] = useState(
@@ -225,6 +223,12 @@ export function ProjectIdeWorkspace({
   const [rightTab, setRightTab] = useState<"assistant" | "collab" | "context">(
     initialProposalId ? "context" : "assistant",
   );
+  const [isCompactLayout, setIsCompactLayout] = useState(false);
+  const [compactPane, setCompactPane] = useState<
+    "files" | "editor" | "assistant" | "collab" | "context" | "terminal"
+  >(initialProposalId ? "context" : "editor");
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Brick 8: Collaboration session & AI assistant IDE state
   const [collabSessions, setCollabSessions] = useState<CollabSessionSummaryDto[]>([]);
@@ -291,12 +295,14 @@ export function ProjectIdeWorkspace({
           leftWidth?: number;
           rightWidth?: number;
           bottomHeight?: number;
+          showLeftPanel?: boolean;
           showRightPanel?: boolean;
           showBottom?: boolean;
         };
         if (typeof parsed.leftWidth === "number") setLeftWidth(Math.min(440, Math.max(200, parsed.leftWidth)));
         if (typeof parsed.rightWidth === "number") setRightWidth(Math.min(500, Math.max(240, parsed.rightWidth)));
         if (typeof parsed.bottomHeight === "number") setBottomHeight(Math.min(420, Math.max(140, parsed.bottomHeight)));
+        if (typeof parsed.showLeftPanel === "boolean") setShowLeftPanel(parsed.showLeftPanel);
         if (typeof parsed.showRightPanel === "boolean" && !initialProposalId) {
           setShowRightPanel(parsed.showRightPanel);
         }
@@ -311,12 +317,45 @@ export function ProjectIdeWorkspace({
     try {
       sessionStorage.setItem(
         `devcollab.ide.layout.${projectId}`,
-        JSON.stringify({ leftWidth, rightWidth, bottomHeight, showRightPanel, showBottom }),
+        JSON.stringify({
+          leftWidth,
+          rightWidth,
+          bottomHeight,
+          showLeftPanel,
+          showRightPanel,
+          showBottom,
+        }),
       );
     } catch {
       // Ignore
     }
-  }, [projectId, leftWidth, rightWidth, bottomHeight, showRightPanel, showBottom]);
+  }, [projectId, leftWidth, rightWidth, bottomHeight, showLeftPanel, showRightPanel, showBottom]);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 1120px)");
+    const sync = () => setIsCompactLayout(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMoreMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [moreMenuOpen]);
 
   // Warn before unloading with unsaved tabs
   useEffect(() => {
@@ -662,7 +701,7 @@ export function ProjectIdeWorkspace({
     const existing = tabs.find((t): t is FileTab => t.kind === "file" && t.id === tabId);
     if (existing && !forceReload) {
       setActiveTabId(tabId);
-      setMobileExplorerOpen(false);
+      if (isCompactLayout) setCompactPane("editor");
       return;
     }
 
@@ -701,7 +740,7 @@ export function ProjectIdeWorkspace({
       return copy;
     });
     setActiveTabId(tabId);
-    setMobileExplorerOpen(false);
+    if (isCompactLayout) setCompactPane("editor");
   }
 
   const saveTab = useCallback(
@@ -1237,50 +1276,73 @@ export function ProjectIdeWorkspace({
   }
 
   const dirtyTabCount = tabs.filter((t) => t.kind === "file" && t.dirty).length;
+  const hasWorkspace = Boolean(selectedWorkspace);
+
+  function activateLeftPane(tab?: "explorer" | "search" | "git") {
+    if (tab) setLeftTab(tab);
+    if (isCompactLayout) {
+      setCompactPane(compactPane === "files" && !tab ? "editor" : "files");
+      return;
+    }
+    setShowLeftPanel((prev) => (tab ? true : !prev));
+  }
+
+  function activateRightTab(tab: "assistant" | "collab" | "context") {
+    if (isCompactLayout) {
+      if (compactPane === tab) {
+        setCompactPane("editor");
+      } else {
+        setRightTab(tab);
+        setShowRightPanel(true);
+        setCompactPane(tab);
+      }
+      return;
+    }
+    if (showRightPanel && rightTab === tab) {
+      setShowRightPanel(false);
+    } else {
+      setRightTab(tab);
+      setShowRightPanel(true);
+    }
+  }
+
+  function activateBottomPane() {
+    if (isCompactLayout) {
+      setCompactPane((prev) => (prev === "terminal" ? "editor" : "terminal"));
+      return;
+    }
+    setShowBottom((v) => !v);
+  }
 
   return (
     <div className="ide-root">
       {/* WORKER / STORAGE / ERROR BANNERS */}
       {!capabilities.workerReachable && (
-        <div className="banner banner-warn" role="status">
-          <AlertTriangle size={16} />
-          <span>{capabilities.workerReason}</span>
-        </div>
+        <StatusBanner variant="warning" message={capabilities.workerReason} />
       )}
 
       {capabilities.workerReachable && selectedWorkspace?.storageWarning && (
-        <div className="banner banner-neutral" role="status" style={{ fontSize: ".82rem" }}>
-          <HardDrive size={15} />
-          <span>{selectedWorkspace.storageWarning}</span>
-        </div>
+        <StatusBanner variant="info" message={selectedWorkspace.storageWarning} />
       )}
 
       {error && (
-        <div className="banner banner-error" role="alert">
-          <CircleAlert size={16} />
-          <span>{error}</span>
-        </div>
+        <StatusBanner
+          variant="error"
+          message={error}
+          onDismiss={() => setError(null)}
+        />
       )}
       {notice && (
-        <div className="banner banner-success" role="status">
-          <CheckCircle2 size={16} />
-          <span>{notice}</span>
-        </div>
+        <StatusBanner
+          variant="success"
+          message={notice}
+          onDismiss={() => setNotice(null)}
+        />
       )}
 
       {/* TOP IDE TOOLBAR */}
       <div className="ide-toolbar">
-        <div className="inline-actions" style={{ gap: ".5rem", flexWrap: "wrap" }}>
-          <Button
-            type="button"
-            variant="secondary"
-            size="compact"
-            className="ide-mobile-only"
-            onClick={() => setMobileExplorerOpen((v) => !v)}
-          >
-            <Menu size={14} /> Explorer
-          </Button>
-
+        <div className="ide-toolbar-group">
           <select
             aria-label="Select workspace"
             className="field-select ide-ws-select"
@@ -1300,7 +1362,7 @@ export function ProjectIdeWorkspace({
           </select>
 
           {selectedWorkspace && (
-            <>
+            <div className="ide-toolbar-meta">
               <span className={workspaceStatusBadge(selectedWorkspace.status)}>
                 {selectedWorkspace.status}
               </span>
@@ -1310,7 +1372,7 @@ export function ProjectIdeWorkspace({
               {selectedWorkspace.baseCommitSha && (
                 <code className="label-chip">{selectedWorkspace.baseCommitSha.slice(0, 7)}</code>
               )}
-            </>
+            </div>
           )}
 
           <Button
@@ -1323,7 +1385,7 @@ export function ProjectIdeWorkspace({
           </Button>
 
           {activeCollabSession && activeCollabSession.workspaceId === selectedWorkspace?.id && (
-            <div className="inline-actions" style={{ gap: ".4rem", marginLeft: ".25rem" }}>
+            <div className="inline-actions" style={{ gap: ".4rem" }}>
               <span className="badge badge-accent">
                 {collabConnState === "CONNECTED" ? "Live Sync" : collabConnState.replace(/_/g, " ")}
               </span>
@@ -1349,7 +1411,7 @@ export function ProjectIdeWorkspace({
           )}
         </div>
 
-        <div className="inline-actions" style={{ gap: ".45rem", flexWrap: "wrap" }}>
+        <div className="ide-toolbar-group ide-toolbar-actions">
           {activeTab?.kind === "file" && (
             <Button
               type="button"
@@ -1381,6 +1443,7 @@ export function ProjectIdeWorkspace({
                     variant="secondary"
                     size="compact"
                     disabled={lifecycleBusy}
+                    title="Capture workspace recovery snapshot"
                     onClick={() => void handleLifecycle("snapshots")}
                   >
                     <Camera size={13} /> Snapshot
@@ -1390,6 +1453,7 @@ export function ProjectIdeWorkspace({
                     variant="secondary"
                     size="compact"
                     disabled={lifecycleBusy}
+                    title="Stop workspace"
                     onClick={() => void handleLifecycle("stop")}
                   >
                     <Square size={13} /> Stop
@@ -1400,88 +1464,175 @@ export function ProjectIdeWorkspace({
                   type="button"
                   size="compact"
                   disabled={lifecycleBusy || selectedWorkspace.status === "EXPIRED"}
+                  title="Resume workspace"
                   onClick={() => void handleLifecycle("resume")}
                 >
                   <Play size={13} /> Resume
                 </Button>
               )}
-
-              <Button
-                type="button"
-                variant="secondary"
-                size="compact"
-                disabled={lifecycleBusy}
-                aria-label="Delete workspace"
-                onClick={() =>
-                  setConfirmState({
-                    title: `Delete workspace "${selectedWorkspace.name}"?`,
-                    description:
-                      "This permanently deletes the isolated workspace directory on the worker. Committed or pushed history elsewhere is untouched, but unpushed local commits inside this workspace will be removed.",
-                    confirmLabel: "Delete workspace",
-                    danger: true,
-                    run: () => handleLifecycle("delete"),
-                  })
-                }
-              >
-                <Trash2 size={13} />
-              </Button>
             </>
           )}
 
-          <Button
-            type="button"
-            variant={showBottom ? "primary" : "secondary"}
-            size="compact"
-            onClick={() => setShowBottom((v) => !v)}
-          >
-            <PanelBottom size={13} /> Terminal
-          </Button>
-          <Button
-            type="button"
-            variant={showRightPanel && rightTab === "assistant" ? "primary" : "secondary"}
-            size="compact"
-            onClick={() => {
-              if (showRightPanel && rightTab === "assistant") {
-                setShowRightPanel(false);
-              } else {
-                setRightTab("assistant");
-                setShowRightPanel(true);
+          <div className="ide-panel-toggles" role="group" aria-label="Workspace panels">
+            <Button
+              type="button"
+              variant={
+                hasWorkspace &&
+                (isCompactLayout ? compactPane === "files" : showLeftPanel)
+                  ? "primary"
+                  : "secondary"
               }
-            }}
-          >
-            <Bot size={13} /> AI Assistant
-          </Button>
-          <Button
-            type="button"
-            variant={showRightPanel && rightTab === "collab" ? "primary" : "secondary"}
-            size="compact"
-            onClick={() => {
-              if (showRightPanel && rightTab === "collab") {
-                setShowRightPanel(false);
-              } else {
-                setRightTab("collab");
-                setShowRightPanel(true);
+              size="compact"
+              disabled={!hasWorkspace}
+              aria-pressed={
+                hasWorkspace && (isCompactLayout ? compactPane === "files" : showLeftPanel)
               }
-            }}
-          >
-            <Users size={13} /> Collab
-            {activeCollabSession ? ` (${activeCollabSession.participantCount})` : ""}
-          </Button>
-          <Button
-            type="button"
-            variant={showRightPanel && rightTab === "context" ? "primary" : "secondary"}
-            size="compact"
-            onClick={() => {
-              if (showRightPanel && rightTab === "context") {
-                setShowRightPanel(false);
-              } else {
-                setRightTab("context");
-                setShowRightPanel(true);
+              title={hasWorkspace ? "Toggle Explorer & Git sidebar" : "Select or create a workspace first"}
+              onClick={() => activateLeftPane()}
+            >
+              <PanelLeft size={13} /> Files
+            </Button>
+            <Button
+              type="button"
+              variant={
+                hasWorkspace &&
+                (isCompactLayout ? compactPane === "terminal" : showBottom)
+                  ? "primary"
+                  : "secondary"
               }
-            }}
-          >
-            <PanelRight size={13} /> Context
-          </Button>
+              size="compact"
+              disabled={!hasWorkspace}
+              aria-pressed={
+                hasWorkspace && (isCompactLayout ? compactPane === "terminal" : showBottom)
+              }
+              title={hasWorkspace ? "Toggle Terminal & Output" : "Select or create a workspace first"}
+              onClick={activateBottomPane}
+            >
+              <PanelBottom size={13} /> Terminal
+            </Button>
+            <Button
+              type="button"
+              variant={
+                hasWorkspace &&
+                (isCompactLayout ? compactPane === "assistant" : showRightPanel && rightTab === "assistant")
+                  ? "primary"
+                  : "secondary"
+              }
+              size="compact"
+              disabled={!hasWorkspace}
+              aria-pressed={
+                hasWorkspace &&
+                (isCompactLayout ? compactPane === "assistant" : showRightPanel && rightTab === "assistant")
+              }
+              title={hasWorkspace ? "Toggle AI Assistant panel" : "Select or create a workspace first"}
+              onClick={() => activateRightTab("assistant")}
+            >
+              <Bot size={13} /> AI Assistant
+            </Button>
+            <Button
+              type="button"
+              variant={
+                hasWorkspace &&
+                (isCompactLayout ? compactPane === "collab" : showRightPanel && rightTab === "collab")
+                  ? "primary"
+                  : "secondary"
+              }
+              size="compact"
+              disabled={!hasWorkspace}
+              aria-pressed={
+                hasWorkspace &&
+                (isCompactLayout ? compactPane === "collab" : showRightPanel && rightTab === "collab")
+              }
+              title={hasWorkspace ? "Toggle Collaboration panel" : "Select or create a workspace first"}
+              onClick={() => activateRightTab("collab")}
+            >
+              <Users size={13} /> Collab
+              {activeCollabSession ? ` (${activeCollabSession.participantCount})` : ""}
+            </Button>
+            <Button
+              type="button"
+              variant={
+                hasWorkspace &&
+                (isCompactLayout ? compactPane === "context" : showRightPanel && rightTab === "context")
+                  ? "primary"
+                  : "secondary"
+              }
+              size="compact"
+              disabled={!hasWorkspace}
+              aria-pressed={
+                hasWorkspace &&
+                (isCompactLayout ? compactPane === "context" : showRightPanel && rightTab === "context")
+              }
+              title={hasWorkspace ? "Toggle Task, Proposals & Snapshots panel" : "Select or create a workspace first"}
+              onClick={() => activateRightTab("context")}
+            >
+              <PanelRight size={13} /> Context
+            </Button>
+          </div>
+
+          <div className="ide-overflow-wrap" ref={moreMenuRef}>
+            <Button
+              type="button"
+              variant="secondary"
+              size="compact"
+              disabled={!hasWorkspace}
+              aria-haspopup="menu"
+              aria-expanded={moreMenuOpen}
+              aria-label="More workspace options"
+              title={hasWorkspace ? "Editor & workspace options" : "Select or create a workspace first"}
+              onClick={() => setMoreMenuOpen((v) => !v)}
+            >
+              <MoreHorizontal size={14} />
+            </Button>
+            {moreMenuOpen && selectedWorkspace && (
+              <div className="ide-overflow-menu" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="ide-overflow-item"
+                  onClick={() => {
+                    setWordWrap((w) => (w === "on" ? "off" : "on"));
+                    setMoreMenuOpen(false);
+                  }}
+                >
+                  <WrapText size={13} /> Word wrap: {wordWrap === "on" ? "On" : "Off"}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="ide-overflow-item"
+                  onClick={() => {
+                    setTabSize((s) => (s === 2 ? 4 : 2));
+                    setMoreMenuOpen(false);
+                  }}
+                >
+                  <Code2 size={13} /> Indentation: {tabSize} spaces
+                </button>
+                {selectedWorkspace.canManage && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="ide-overflow-item is-danger"
+                    disabled={lifecycleBusy}
+                    aria-label="Delete workspace"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      setConfirmState({
+                        title: `Delete workspace "${selectedWorkspace.name}"?`,
+                        description:
+                          "This permanently deletes the isolated workspace directory on the worker. Committed or pushed history elsewhere is untouched, but unpushed local commits inside this workspace will be removed.",
+                        confirmLabel: "Delete workspace",
+                        danger: true,
+                        run: () => handleLifecycle("delete"),
+                      });
+                    }}
+                  >
+                    <Trash2 size={13} /> Delete workspace
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1499,20 +1650,22 @@ export function ProjectIdeWorkspace({
             )}
           </div>
           {!initialOverview.project.repositorySummary ? (
-            <div className="banner banner-warn">
-              <AlertTriangle size={16} />
-              <span>
-                Connect a GitHub repository in{" "}
-                <Link href={`/app/projects/${encodeURIComponent(projectId)}/repository`}>
-                  Project -&gt; Repository
-                </Link>{" "}
-                before initializing a workspace.
-              </span>
-            </div>
+            <StatusBanner
+              variant="warning"
+              message="Connect a GitHub repository in Project Repository before initializing a workspace."
+              action={
+                <Link
+                  href={`/app/projects/${encodeURIComponent(projectId)}/repository`}
+                  className="btn-link btn-compact"
+                >
+                  Open Repository
+                </Link>
+              }
+            />
           ) : (
             <form onSubmit={handleCreateWorkspace} className="ide-create-form">
               <label className="field-group">
-                Workspace name
+                <span className="field-label-text">Workspace name</span>
                 <input
                   type="text"
                   className="field-input"
@@ -1521,9 +1674,10 @@ export function ProjectIdeWorkspace({
                   placeholder={`${initialOverview.project.repositorySummary.name}-dev`}
                   maxLength={80}
                 />
+                <span className="field-hint">Optional custom workspace label</span>
               </label>
               <label className="field-group">
-                Base branch ({initialOverview.project.repositorySummary.fullName})
+                <span className="field-label-text">Base branch</span>
                 <input
                   type="text"
                   className="field-input mono-input"
@@ -1532,9 +1686,12 @@ export function ProjectIdeWorkspace({
                   placeholder="Repository base branch"
                   required
                 />
+                <span className="field-hint mono-text">
+                  Repo: {initialOverview.project.repositorySummary.fullName}
+                </span>
               </label>
               <label className="field-group">
-                Linked task (optional)
+                <span className="field-label-text">Linked task (optional)</span>
                 <select
                   className="field-select"
                   value={newWsTaskId}
@@ -1547,8 +1704,9 @@ export function ProjectIdeWorkspace({
                     </option>
                   ))}
                 </select>
+                <span className="field-hint">Attach task context &amp; AI proposals</span>
               </label>
-              <div style={{ alignSelf: "end" }}>
+              <div className="ide-create-submit">
                 <Button
                   type="submit"
                   size="compact"
@@ -1568,6 +1726,46 @@ export function ProjectIdeWorkspace({
         </section>
       )}
 
+      {/* COMPACT PANE BAR (TABLET / MOBILE / HALF-SCREEN) */}
+      {selectedWorkspace && isCompactLayout && (
+        <div className="ide-compact-tabs" role="navigation" aria-label="IDE panes">
+          {(
+            [
+              { id: "files", label: "Files", icon: Files },
+              { id: "editor", label: "Editor", icon: Code2 },
+              { id: "terminal", label: "Terminal", icon: TerminalSquare },
+              { id: "assistant", label: "Assistant", icon: Bot },
+              { id: "collab", label: "Collab", icon: Users },
+              { id: "context", label: "Context", icon: PanelRight },
+            ] as const
+          ).map((pane) => {
+            const Icon = pane.icon;
+            const active = compactPane === pane.id;
+            return (
+              <button
+                key={pane.id}
+                type="button"
+                aria-pressed={active}
+                className={`ide-compact-tab ${active ? "is-active" : ""}`}
+                onClick={() => {
+                  setCompactPane(pane.id);
+                  if (pane.id === "assistant" || pane.id === "collab" || pane.id === "context") {
+                    setRightTab(pane.id);
+                    setShowRightPanel(true);
+                  } else if (pane.id === "terminal") {
+                    setShowBottom(true);
+                  } else if (pane.id === "files") {
+                    setShowLeftPanel(true);
+                  }
+                }}
+              >
+                <Icon size={13} /> {pane.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* MAIN MULTI-PANEL IDE WORKBENCH */}
       {!selectedWorkspace ? (
         <section className="empty-panel">
@@ -1579,43 +1777,63 @@ export function ProjectIdeWorkspace({
           </p>
         </section>
       ) : (
-        <div ref={layoutRef} className="ide-workbench">
+        <div
+          ref={layoutRef}
+          className={`ide-workbench ${isCompactLayout ? `is-compact-layout is-pane-${compactPane}` : ""}`}
+        >
           {/* LEFT: EXPLORER / SEARCH / GIT */}
-          <aside
-            className={`ide-left ${mobileExplorerOpen ? "is-mobile-open" : ""}`}
-            style={{ width: `${leftWidth}px` }}
-            aria-label="Workspace sidebar"
-          >
-            <div className="ide-sidebar-tabs" role="tablist">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={leftTab === "explorer"}
-                className={leftTab === "explorer" ? "is-active" : ""}
-                onClick={() => setLeftTab("explorer")}
+          {(showLeftPanel || (isCompactLayout && compactPane === "files")) && (
+            <>
+              <aside
+                className={`ide-left ${isCompactLayout && compactPane === "files" ? "is-compact-visible" : ""}`}
+                style={isCompactLayout ? undefined : { width: `${leftWidth}px` }}
+                aria-label="Workspace sidebar"
               >
-                <Files size={13} /> Files
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={leftTab === "search"}
-                className={leftTab === "search" ? "is-active" : ""}
-                onClick={() => setLeftTab("search")}
-              >
-                <Search size={13} /> Search
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={leftTab === "git"}
-                className={leftTab === "git" ? "is-active" : ""}
-                onClick={() => setLeftTab("git")}
-              >
-                <GitBranch size={13} /> Git{" "}
-                {gitStatus && gitStatus.files.length > 0 ? `(${gitStatus.files.length})` : ""}
-              </button>
-            </div>
+                <div className="ide-sidebar-tabs" role="tablist">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={leftTab === "explorer"}
+                    className={leftTab === "explorer" ? "is-active" : ""}
+                    onClick={() => setLeftTab("explorer")}
+                  >
+                    <Files size={13} /> Files
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={leftTab === "search"}
+                    className={leftTab === "search" ? "is-active" : ""}
+                    onClick={() => setLeftTab("search")}
+                  >
+                    <Search size={13} /> Search
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={leftTab === "git"}
+                    className={leftTab === "git" ? "is-active" : ""}
+                    onClick={() => setLeftTab("git")}
+                  >
+                    <GitBranch size={13} /> Git{" "}
+                    {gitStatus && gitStatus.files.length > 0 ? `(${gitStatus.files.length})` : ""}
+                  </button>
+                  <button
+                    type="button"
+                    className="ide-pane-close-btn"
+                    title="Close sidebar"
+                    aria-label="Close sidebar"
+                    onClick={() => {
+                      if (isCompactLayout) {
+                        setCompactPane("editor");
+                      } else {
+                        setShowLeftPanel(false);
+                      }
+                    }}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
 
             {leftTab === "explorer" && (
               <div className="ide-sidebar-pane">
@@ -1796,9 +2014,10 @@ export function ProjectIdeWorkspace({
                 </div>
 
                 <div className="ide-git-scroll">
-                  <div className="banner banner-neutral" style={{ fontSize: ".76rem", padding: ".45rem .6rem" }}>
-                    <span>Local workspace Git only — remote push is disabled in Brick 7.</span>
-                  </div>
+                  <StatusBanner
+                    variant="info"
+                    message="Changes are staged and committed locally inside this workspace."
+                  />
 
                   {!gitStatus ? (
                     <p className="field-hint">Git status unavailable.</p>
@@ -1997,12 +2216,16 @@ export function ProjectIdeWorkspace({
             )}
           </aside>
 
-          <div
-            className="ide-resizer-v"
-            role="separator"
-            aria-orientation="vertical"
-            onPointerDown={(e) => startResize("left", e)}
-          />
+              {!isCompactLayout && (
+                <div
+                  className="ide-resizer-v"
+                  role="separator"
+                  aria-orientation="vertical"
+                  onPointerDown={(e) => startResize("left", e)}
+                />
+              )}
+            </>
+          )}
 
           {/* CENTER: EDITOR + BOTTOM TERMINAL/OUTPUT */}
           <div className="ide-center">
@@ -2044,42 +2267,23 @@ export function ProjectIdeWorkspace({
                   );
                 })}
               </div>
-
-              {activeTab?.kind === "file" && (
-                <div className="inline-actions" style={{ gap: ".35rem", paddingRight: ".5rem" }}>
-                  <button
-                    type="button"
-                    className={`badge ${wordWrap === "on" ? "badge-accent" : ""}`}
-                    onClick={() => setWordWrap((w) => (w === "on" ? "off" : "on"))}
-                    title="Toggle word wrap"
-                  >
-                    <WrapText size={11} /> Wrap
-                  </button>
-                  <button
-                    type="button"
-                    className="badge"
-                    onClick={() => setTabSize((s) => (s === 2 ? 4 : 2))}
-                    title="Toggle indentation"
-                  >
-                    {tabSize} spaces
-                  </button>
-                </div>
-              )}
             </div>
 
             {activeTab?.kind === "file" && activeTab.conflictMessage && (
-              <div className="banner banner-error" style={{ borderRadius: 0 }}>
-                <AlertTriangle size={15} />
-                <span>{activeTab.conflictMessage}</span>
-                <Button
-                  type="button"
-                  size="compact"
-                  variant="secondary"
-                  onClick={() => void openFile(activeTab.path, true)}
-                >
-                  Reload from disk
-                </Button>
-              </div>
+              <StatusBanner
+                variant="error"
+                message={activeTab.conflictMessage}
+                action={
+                  <Button
+                    type="button"
+                    size="compact"
+                    variant="secondary"
+                    onClick={() => void openFile(activeTab.path, true)}
+                  >
+                    Reload from disk
+                  </Button>
+                }
+              />
             )}
 
             <div className="ide-editor-area">
@@ -2095,10 +2299,7 @@ export function ProjectIdeWorkspace({
                 </div>
               ) : activeTab.kind === "diff" ? (
                 <div className="ide-diff-scroll">
-                  <div className="banner banner-neutral" style={{ marginBottom: ".75rem" }}>
-                    <GitCompare size={15} />
-                    <span>{activeTab.badgeText}</span>
-                  </div>
+                  <StatusBanner variant="info" message={activeTab.badgeText} />
                   <DynamicCodeDiffViewer
                     files={activeTab.files}
                     truncatedResponse={false}
@@ -2157,21 +2358,27 @@ export function ProjectIdeWorkspace({
                   onInlineAction={(kind, sel) => {
                     setRightTab("assistant");
                     setShowRightPanel(true);
+                    if (isCompactLayout) setCompactPane("assistant");
                     setPendingInlineAction({ kind, selection: sel, seq: Date.now() });
                   }}
                 />
               )}
             </div>
 
-            {showBottom && (
+            {(showBottom || (isCompactLayout && compactPane === "terminal")) && (
               <>
+                {!isCompactLayout && (
+                  <div
+                    className="ide-resizer-h"
+                    role="separator"
+                    aria-orientation="horizontal"
+                    onPointerDown={(e) => startResize("bottom", e)}
+                  />
+                )}
                 <div
-                  className="ide-resizer-h"
-                  role="separator"
-                  aria-orientation="horizontal"
-                  onPointerDown={(e) => startResize("bottom", e)}
-                />
-                <div className="ide-bottom" style={{ height: `${bottomHeight}px` }}>
+                  className={`ide-bottom ${isCompactLayout && compactPane === "terminal" ? "is-compact-visible" : ""}`}
+                  style={isCompactLayout ? undefined : { height: `${bottomHeight}px` }}
+                >
                   <div className="ide-bottom-tabs">
                     <button
                       type="button"
@@ -2186,6 +2393,21 @@ export function ProjectIdeWorkspace({
                       onClick={() => setBottomTab("output")}
                     >
                       <Archive size={13} /> Output &amp; Audit ({selectedWorkspace.recentEvents.length})
+                    </button>
+                    <button
+                      type="button"
+                      className="ide-pane-close-btn"
+                      title="Close bottom panel"
+                      aria-label="Close bottom panel"
+                      onClick={() => {
+                        if (isCompactLayout) {
+                          setCompactPane("editor");
+                        } else {
+                          setShowBottom(false);
+                        }
+                      }}
+                    >
+                      <X size={13} />
                     </button>
                   </div>
 
@@ -2226,17 +2448,26 @@ export function ProjectIdeWorkspace({
           </div>
 
           {/* RIGHT: COLLAPSIBLE CONTEXT PANEL (TASK, AI PROPOSALS, SNAPSHOTS) */}
-          {showRightPanel && (
+          {(showRightPanel ||
+            (isCompactLayout &&
+              (compactPane === "assistant" || compactPane === "collab" || compactPane === "context"))) && (
             <>
-              <div
-                className="ide-resizer-v"
-                role="separator"
-                aria-orientation="vertical"
-                onPointerDown={(e) => startResize("right", e)}
-              />
+              {!isCompactLayout && (
+                <div
+                  className="ide-resizer-v"
+                  role="separator"
+                  aria-orientation="vertical"
+                  onPointerDown={(e) => startResize("right", e)}
+                />
+              )}
               <aside
-                className="ide-right"
-                style={{ width: `${rightWidth}px` }}
+                className={`ide-right ${
+                  isCompactLayout &&
+                  (compactPane === "assistant" || compactPane === "collab" || compactPane === "context")
+                    ? "is-compact-visible"
+                    : ""
+                }`}
+                style={isCompactLayout ? undefined : { width: `${rightWidth}px` }}
                 aria-label="IDE assistant, collaboration, and context"
               >
                 <div className="ide-sidebar-tabs" role="tablist">
@@ -2245,7 +2476,10 @@ export function ProjectIdeWorkspace({
                     role="tab"
                     aria-selected={rightTab === "assistant"}
                     className={rightTab === "assistant" ? "is-active" : ""}
-                    onClick={() => setRightTab("assistant")}
+                    onClick={() => {
+                      setRightTab("assistant");
+                      if (isCompactLayout) setCompactPane("assistant");
+                    }}
                   >
                     <Bot size={13} /> Assistant
                   </button>
@@ -2254,7 +2488,10 @@ export function ProjectIdeWorkspace({
                     role="tab"
                     aria-selected={rightTab === "collab"}
                     className={rightTab === "collab" ? "is-active" : ""}
-                    onClick={() => setRightTab("collab")}
+                    onClick={() => {
+                      setRightTab("collab");
+                      if (isCompactLayout) setCompactPane("collab");
+                    }}
                   >
                     <Users size={13} /> Collab
                   </button>
@@ -2263,13 +2500,31 @@ export function ProjectIdeWorkspace({
                     role="tab"
                     aria-selected={rightTab === "context"}
                     className={rightTab === "context" ? "is-active" : ""}
-                    onClick={() => setRightTab("context")}
+                    onClick={() => {
+                      setRightTab("context");
+                      if (isCompactLayout) setCompactPane("context");
+                    }}
                   >
                     <PanelRight size={13} /> Context
                   </button>
+                  <button
+                    type="button"
+                    className="ide-pane-close-btn"
+                    title="Close panel"
+                    aria-label="Close panel"
+                    onClick={() => {
+                      if (isCompactLayout) {
+                        setCompactPane("editor");
+                      } else {
+                        setShowRightPanel(false);
+                      }
+                    }}
+                  >
+                    <X size={13} />
+                  </button>
                 </div>
 
-                <div className="ide-right-scroll form-stack" style={{ gap: ".85rem" }}>
+                <div className={rightTab === "assistant" ? "ide-right-scroll is-assistant-mode" : "ide-right-scroll form-stack"} style={rightTab === "assistant" ? undefined : { gap: ".85rem" }}>
                   {rightTab === "assistant" && (
                     <DynamicIdeAiAssistantPanel
                       projectId={projectId}
@@ -2499,9 +2754,10 @@ export function ProjectIdeWorkspace({
                     </div>
 
                     {highlightedProposal && (
-                      <div className="banner banner-neutral" style={{ marginBottom: ".5rem", fontSize: ".78rem" }}>
-                        <span>Selected from AI run: {highlightedProposal.taskIdentifier}</span>
-                      </div>
+                      <StatusBanner
+                        variant="info"
+                        message={`Selected from AI run: ${highlightedProposal.taskIdentifier}`}
+                      />
                     )}
 
                     {initialOverview.proposals.length === 0 ? (

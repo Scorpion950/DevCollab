@@ -44,7 +44,7 @@ Deploy `@devcollab/api` on a managed Node/Docker container service supporting pe
    - `CORS_ORIGINS` — Exact comma-separated web origin(s), e.g. `https://app.example.com`
    - `WORKER_URL` — Private/HTTPS base URL of `@devcollab/worker` (e.g. `https://worker.internal:4100`)
    - `WORKER_TERMINAL_PUBLIC_URL` — Public `wss://` or `https://` URL of `@devcollab/worker` (browser derives `/terminal` & `/collab` WebSockets from this)
-   - Optional Integrations: `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_API_BASE_URL`, `AI_PROVIDER`, `AI_MODEL`, `AI_API_KEY`, `AI_API_BASE_URL`, `AI_PRICE_*`, `SANDBOX_ENABLED`, `WORKSPACE_TTL_HOURS`
+   - Optional Integrations: `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_APP_CALLBACK_URL`, `GITHUB_TOKEN_ENCRYPTION_KEY`, `GITHUB_API_BASE_URL`, `AI_PROVIDER`, `AI_MODEL`, `AI_API_KEY`, `AI_API_BASE_URL`, `AI_PRICE_*`, `SANDBOX_ENABLED`, `WORKSPACE_TTL_HOURS`
 3. **Health Probes:**
    - Liveness: `GET /api/health` -> `200 { "status": "ok" }`
    - Readiness: `GET /api/health/ready` -> `200 { "status": "ready", "database": "ok" }` (`503` if DB unreachable)
@@ -82,15 +82,18 @@ Deploy `@devcollab/api` on a managed Node/Docker container service supporting pe
 
 ## 5. GitHub App Integration & Webhooks
 
-1. In GitHub App settings -> **Permissions & events**:
+1. In GitHub App settings -> **Installing your GitHub App**:
+   - Set **Where can this GitHub App be installed?** to **Any account** so external customers can authorize installations.
+   - Leave **Request user authorization (OAuth) during installation** unchecked and keep **Expire user authorization tokens** enabled.
+2. Under **Permissions & events**:
    - Repository permissions: **Contents (Read-only)**, **Metadata (Read-only)**, **Pull requests (Read-only)**
-   - Events: `Pull request`, `Pull request review`, `Installation`, `Installation repositories`
-2. Set **Setup URL (optional)** to:
-   `https://app.example.com/api/workspace/integrations/github/callback`
-3. Set **Webhook URL** to:
+   - Events: `Pull request`, `Pull request review`, `Repository`, `Installation`, `Installation repositories`
+3. Set **Callback URL** and **Setup URL** to:
+   `https://app.example.com/api/workspace/integrations/github/callback` (exact match to `GITHUB_APP_CALLBACK_URL`)
+4. Set **Webhook URL** to:
    `https://app.example.com/api/webhooks/github` (or directly `https://api.example.com/api/integrations/github/webhooks`)
    with a strong `GITHUB_WEBHOOK_SECRET` matching `apps/api/.env`.
-4. Confirm raw JSON signature verification (`x-hub-signature-256`) passes in GitHub App **Recent Deliveries**.
+5. Confirm raw JSON signature verification (`x-hub-signature-256`) passes in GitHub App **Recent Deliveries**.
 
 ---
 
@@ -100,9 +103,12 @@ Deploy `@devcollab/worker` on a dedicated VM, bare-metal host, or Docker-capable
 
 1. **Build & Start:**
    ```sh
+   pnpm --filter @devcollab/database build
+   pnpm --filter @devcollab/ai-core build
    pnpm --filter @devcollab/worker build
    node apps/worker/dist/main.js
    ```
+   - Health probes: `GET /health` -> `200` and `GET /ready` -> `200` (`503` if PostgreSQL unavailable).
 2. **Storage Configuration:**
    - Mount a persistent block volume and point both:
      - `WORKSPACE_ROOT_DIR=/var/lib/devcollab/workspaces`

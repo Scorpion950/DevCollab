@@ -7,14 +7,13 @@ import {
   Archive,
   ArchiveRestore,
   ArrowLeft,
-  CircleAlert,
-  CircleCheck,
+  Check,
   Pencil,
   Plus,
-  ShieldAlert,
   ShieldCheck,
   Trash2,
   UserPlus,
+  X,
 } from "lucide-react";
 import type {
   PredefinedProjectRoleKey,
@@ -36,6 +35,7 @@ import {
   TEMPLATE_CAPABILITIES_MAP,
 } from "@/lib/project-roles";
 import { Button } from "@/components/ui/button";
+import { StatusBanner } from "../ui/status-banner";
 import { ConfirmDialog } from "./confirm-dialog";
 import { ProjectSubnav } from "./project-subnav";
 import { formatDateTime } from "./task-badges";
@@ -125,6 +125,12 @@ export function ProjectManagementPanel({
   const [deleteRoleTarget, setDeleteRoleTarget] = useState<ProjectRoleDefinitionDto | null>(null);
   const [fallbackRoleKey, setFallbackRoleKey] =
     useState<PredefinedProjectRoleKey>("SOFTWARE_DEVELOPER");
+
+  // Inline member role editor & capability details inspector
+  const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
+  const [inlineRoleChoice, setInlineRoleChoice] = useState<string>("predefined:SOFTWARE_DEVELOPER");
+  const [inlineSavingId, setInlineSavingId] = useState<string | null>(null);
+  const [inspectMemberId, setInspectMemberId] = useState<string | null>(null);
 
   const [busy, startTransition] = useTransition();
 
@@ -323,7 +329,46 @@ export function ProjectManagementPanel({
     });
   }
 
+  async function saveInlineRoleChange(person: ProjectManagementDashboardDto["project"]["members"][number]) {
+    setFeedback(null);
+    setInlineSavingId(person.userId);
+    try {
+      const isCustom = inlineRoleChoice.startsWith("custom:");
+      const payload = isCustom
+        ? {
+            userId: person.userId,
+            roleDefinitionId: inlineRoleChoice.slice("custom:".length),
+            canRunAi: person.canRunAi,
+          }
+        : {
+            userId: person.userId,
+            roleKey: inlineRoleChoice.replace(/^predefined:/, ""),
+            canRunAi: person.canRunAi,
+          };
+      const res = await fetch(`/api/workspace/projects/${encodeURIComponent(project.id)}/roles`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        setFeedback({ error: body?.message ?? "Failed to update project role." });
+        return;
+      }
+      setEditingMemberId(null);
+      setFeedback({ success: `Updated role for ${person.name || person.email}.` });
+      notifySync();
+    } catch {
+      setFeedback({ error: "Network error while updating role." });
+    } finally {
+      setInlineSavingId(null);
+    }
+  }
+
   const activeMessage = feedback ?? editState;
+  const inspectedMember = inspectMemberId
+    ? project.members.find((m) => m.userId === inspectMemberId) ?? null
+    : null;
 
   return (
     <>
@@ -395,20 +440,18 @@ export function ProjectManagementPanel({
       </header>
 
       {activeMessage?.error && (
-        <p className="banner banner-error" role="alert">
-          <span className="inline-actions">
-            <CircleAlert size={16} />
-            {activeMessage.error}
-          </span>
-        </p>
+        <StatusBanner
+          variant="error"
+          message={activeMessage.error}
+          onDismiss={() => setFeedback(null)}
+        />
       )}
       {activeMessage?.success && (
-        <p className="banner banner-success" role="status">
-          <span className="inline-actions">
-            <CircleCheck size={16} />
-            {activeMessage.success}
-          </span>
-        </p>
+        <StatusBanner
+          variant="success"
+          message={activeMessage.success}
+          onDismiss={() => setFeedback(null)}
+        />
       )}
 
       <div className="panel-grid">
@@ -541,7 +584,8 @@ export function ProjectManagementPanel({
                               canAssignProjectManager ||
                               (!cr.capabilities.manageSettings &&
                                 !cr.capabilities.manageTasks &&
-                                !cr.capabilities.assignTasks),
+                                !cr.capabilities.assignTasks &&
+                                !cr.capabilities.initiateAiRuns),
                           )
                           .map((cr) => (
                             <option key={cr.id} value={`custom:${cr.id}`}>
@@ -619,31 +663,104 @@ export function ProjectManagementPanel({
                             </div>
                           </td>
                           <td>
-                            <div className="inline-actions" style={{ gap: ".35rem", flexWrap: "wrap" }}>
-                              <span
-                                className={`badge ${
-                                  person.role === "PROJECT_MANAGER"
-                                    ? "badge-accent"
-                                    : isViewer
-                                      ? ""
-                                      : "badge-sage"
-                                }`}
-                              >
-                                {labelText}
-                              </span>
-                              {person.roleKey === "CUSTOM" && (
-                                <span className="badge">Custom</span>
-                              )}
-                            </div>
+                            {editingMemberId === person.userId ? (
+                              <div className="inline-role-editor">
+                                <select
+                                  aria-label={`Select new role for ${display}`}
+                                  className="field-select inline-role-select"
+                                  value={inlineRoleChoice}
+                                  disabled={inlineSavingId === person.userId}
+                                  onChange={(e) => setInlineRoleChoice(e.target.value)}
+                                >
+                                  <optgroup label="Predefined roles">
+                                    {PREDEFINED_PROJECT_ROLES.filter(
+                                      (r) =>
+                                        canAssignProjectManager ||
+                                        (!r.capabilities.manageSettings &&
+                                          !r.capabilities.manageTasks &&
+                                          !r.capabilities.assignTasks),
+                                    ).map((r) => (
+                                      <option key={r.key} value={`predefined:${r.key}`}>
+                                        {r.label}
+                                      </option>
+                                    ))}
+                                  </optgroup>
+                                  {customRoles.length > 0 && (
+                                    <optgroup label="Custom project roles">
+                                      {customRoles
+                                        .filter(
+                                          (cr) =>
+                                            canAssignProjectManager ||
+                                            (!cr.capabilities.manageSettings &&
+                                              !cr.capabilities.manageTasks &&
+                                              !cr.capabilities.assignTasks &&
+                                              !cr.capabilities.initiateAiRuns),
+                                        )
+                                        .map((cr) => (
+                                          <option key={cr.id} value={`custom:${cr.id}`}>
+                                            {cr.name} (Custom)
+                                          </option>
+                                        ))}
+                                    </optgroup>
+                                  )}
+                                </select>
+                                <div className="inline-actions" style={{ gap: ".25rem" }}>
+                                  <Button
+                                    type="button"
+                                    size="compact"
+                                    disabled={inlineSavingId === person.userId}
+                                    onClick={() => void saveInlineRoleChange(person)}
+                                  >
+                                    <Check size={12} /> {inlineSavingId === person.userId ? "Saving…" : "Save"}
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="secondary"
+                                    size="compact"
+                                    disabled={inlineSavingId === person.userId}
+                                    onClick={() => setEditingMemberId(null)}
+                                  >
+                                    <X size={12} /> Cancel
+                                  </Button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="inline-actions" style={{ gap: ".35rem", flexWrap: "wrap" }}>
+                                <span
+                                  className={`badge ${
+                                    person.role === "PROJECT_MANAGER"
+                                      ? "badge-accent"
+                                      : isViewer
+                                        ? ""
+                                        : "badge-sage"
+                                  }`}
+                                >
+                                  {labelText}
+                                </span>
+                                {person.roleKey === "CUSTOM" && (
+                                  <span className="badge">Custom</span>
+                                )}
+                              </div>
+                            )}
                           </td>
                           <td>
                             <div style={{ display: "grid", gap: ".2rem" }}>
-                              <span style={{ fontSize: ".8rem" }}>
-                                {summarizeCapabilities(person.capabilities)}
-                              </span>
+                              <div className="inline-actions" style={{ gap: ".4rem", flexWrap: "wrap" }}>
+                                <span style={{ fontSize: ".8rem" }}>
+                                  {summarizeCapabilities(person.capabilities)}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="text-action-link"
+                                  style={{ fontSize: ".75rem" }}
+                                  onClick={() => setInspectMemberId(person.userId)}
+                                >
+                                  Permissions
+                                </button>
+                              </div>
                               {hasOrgAuthority && (
                                 <small className="field-hint" style={{ color: "var(--accent)" }}>
-                                  Org {personOrgRole === "OWNER" ? "Owner" : "Admin"} · Retains full org &amp; management permissions
+                                  Org {personOrgRole === "OWNER" ? "Owner" : "Admin"} · Full org access
                                 </small>
                               )}
                             </div>
@@ -700,33 +817,51 @@ export function ProjectManagementPanel({
                             )}
                           </td>
                           <td style={{ textAlign: "right" }}>
-                            {canRemove && (
-                              <button
-                                type="button"
-                                className="btn-danger-ghost"
-                                disabled={busy}
-                                onClick={() =>
-                                  setConfirmState({
-                                    title: "Remove project role?",
-                                    description: `Remove ${display}’s "${labelText}" assignment from ${project.name}?`,
-                                    confirmLabel: "Remove assignment",
-                                    danger: true,
-                                    run: async () => {
-                                      const res = await fetch(
-                                        `/api/workspace/projects/${encodeURIComponent(project.id)}/roles/${encodeURIComponent(person.userId)}`,
-                                        { method: "DELETE" },
-                                      );
-                                      const body = await res.json().catch(() => null);
-                                      if (!res.ok) {
-                                        return { error: body?.message ?? "Could not remove assignment." };
-                                      }
-                                      return { success: "Project role removed." };
-                                    },
-                                  })
-                                }
-                              >
-                                <Trash2 size={13} /> Remove
-                              </button>
+                            {canRemove && editingMemberId !== person.userId && (
+                              <div className="inline-actions" style={{ justifyContent: "flex-end", gap: ".35rem" }}>
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="compact"
+                                  disabled={busy}
+                                  aria-label={`Edit role for ${display}`}
+                                  onClick={() => {
+                                    const currentChoice = person.roleDefinitionId
+                                      ? `custom:${person.roleDefinitionId}`
+                                      : `predefined:${person.roleKey ?? (person.role === "PROJECT_MANAGER" ? "PROJECT_MANAGER" : "SOFTWARE_DEVELOPER")}`;
+                                    setInlineRoleChoice(currentChoice);
+                                    setEditingMemberId(person.userId);
+                                  }}
+                                >
+                                  <Pencil size={12} /> Edit role
+                                </Button>
+                                <button
+                                  type="button"
+                                  className="btn-danger-ghost"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    setConfirmState({
+                                      title: "Remove project role?",
+                                      description: `Remove ${display}’s "${labelText}" assignment from ${project.name}?`,
+                                      confirmLabel: "Remove assignment",
+                                      danger: true,
+                                      run: async () => {
+                                        const res = await fetch(
+                                          `/api/workspace/projects/${encodeURIComponent(project.id)}/roles/${encodeURIComponent(person.userId)}`,
+                                          { method: "DELETE" },
+                                        );
+                                        const body = await res.json().catch(() => null);
+                                        if (!res.ok) {
+                                          return { error: body?.message ?? "Could not remove assignment." };
+                                        }
+                                        return { success: "Project role removed." };
+                                      },
+                                    })
+                                  }
+                                >
+                                  <Trash2 size={13} /> Remove
+                                </button>
+                              </div>
                             )}
                           </td>
                         </tr>
@@ -844,7 +979,7 @@ export function ProjectManagementPanel({
             </div>
 
             <div className="form-stack" style={{ gap: ".75rem" }}>
-              <div className="banner banner-neutral" style={{ fontSize: ".83rem", flexDirection: "column", alignItems: "flex-start", gap: ".55rem" }}>
+              <div className="policy-card">
                 <div>
                   <strong>Unassigned Task Self-Claim Policy:</strong>{" "}
                   {allowSelfClaim
@@ -864,7 +999,7 @@ export function ProjectManagementPanel({
                 </Button>
               </div>
 
-              <div className="banner banner-neutral" style={{ fontSize: ".83rem", flexDirection: "column", alignItems: "flex-start", gap: ".55rem" }}>
+              <div className="policy-card">
                 <div>
                   <strong>AI Agent Developer Policy:</strong> Owners, Admins, and Project Managers can
                   always trigger and review AI agent runs.{" "}
@@ -967,14 +1102,10 @@ export function ProjectManagementPanel({
               </button>
             </div>
 
-            <div className="banner banner-neutral" style={{ marginBottom: "1rem", fontSize: ".83rem" }}>
-              <ShieldAlert size={16} />
-              <div>
-                Custom role names are descriptive labels only — permissions come strictly from the
-                capabilities checked below. Custom project roles never confer Organization Owner or
-                Admin powers.
-              </div>
-            </div>
+            <StatusBanner
+              variant="info"
+              message="Custom role names are descriptive labels only — permissions come strictly from the capabilities checked below. Custom project roles never confer Organization Owner or Admin powers."
+            />
 
             <form
               className="form-stack"
@@ -1083,9 +1214,7 @@ export function ProjectManagementPanel({
               </div>
 
               {roleModalError && (
-                <p className="banner banner-error" role="alert">
-                  {roleModalError}
-                </p>
+                <StatusBanner variant="error" message={roleModalError} />
               )}
 
               <div className="inline-actions" style={{ justifyContent: "flex-end", gap: ".6rem" }}>
@@ -1164,6 +1293,66 @@ export function ProjectManagementPanel({
               >
                 Delete &amp; Reassign
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {inspectedMember && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setInspectMemberId(null);
+          }}
+        >
+          <div
+            className="modal-panel"
+            style={{ width: "min(100%, 34rem)", maxHeight: "88vh", overflowY: "auto" }}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="inspect-member-caps-title"
+          >
+            <div className="app-card-header" style={{ marginBottom: ".75rem" }}>
+              <div>
+                <h2 id="inspect-member-caps-title">
+                  {inspectedMember.name || inspectedMember.email} · Permissions
+                </h2>
+                <p className="field-hint" style={{ marginTop: ".2rem" }}>
+                  Role: {inspectedMember.roleLabel || inspectedMember.role}
+                  {inspectedMember.orgRole ? ` · Org ${inspectedMember.orgRole}` : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Close permissions dialog"
+                onClick={() => setInspectMemberId(null)}
+              >
+                ×
+              </button>
+            </div>
+            <div className="form-stack" style={{ gap: ".45rem" }}>
+              {PROJECT_CAPABILITY_DESCRIPTIONS.map((cap) => {
+                const enabled = Boolean(
+                  inspectedMember.capabilities?.[cap.key] ||
+                    inspectedMember.orgRole === "OWNER" ||
+                    inspectedMember.orgRole === "ADMIN",
+                );
+                return (
+                  <div key={cap.key} className="role-cap-inspect-row">
+                    <div>
+                      <strong style={{ fontSize: ".85rem" }}>{cap.label}</strong>
+                      <p className="field-hint" style={{ margin: ".15rem 0 0" }}>
+                        {cap.description}
+                      </p>
+                    </div>
+                    <span className={`badge ${enabled ? "badge-accent" : ""}`}>
+                      {enabled ? "Allowed" : "Restricted"}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>

@@ -140,7 +140,7 @@ export function createWorkerHttpServer(deps: {
       const url = new URL(req.url ?? "/", "http://localhost");
       const method = (req.method ?? "GET").toUpperCase();
 
-      if (method === "GET" && url.pathname === "/health") {
+      if (method === "GET" && (url.pathname === "/health" || url.pathname === "/ready")) {
         const [gitAvailable, docker] = await Promise.all([
           fsService.checkGitAvailable(),
           checkDocker(),
@@ -148,20 +148,22 @@ export function createWorkerHttpServer(deps: {
         const sandboxAvailable = deps.config.sandboxEnabled && docker.available;
         const terminalAvailable =
           deps.config.terminalEnabled && deps.config.sandboxEnabled && docker.available;
-        const terminalReason = !deps.config.terminalEnabled
-          ? "Terminal disabled by WORKSPACE_TERMINAL_ENABLED=false."
-          : !deps.config.sandboxEnabled
-            ? "Sandbox disabled by SANDBOX_ENABLED=false; host shell fallback is strictly disabled."
-            : docker.available
-              ? `Hardened Docker terminal runtime ready (${deps.config.sandboxDockerImage}).`
-              : docker.reason;
+        const terminalReason = !deps.config.terminalEnabled || !deps.config.sandboxEnabled
+          ? "Isolated execution is not configured for this environment."
+          : docker.available
+            ? `Hardened Docker terminal runtime ready (${deps.config.sandboxDockerImage}).`
+            : docker.reason;
 
         sendJson(res, 200, {
           ok: true,
+          ready: true,
           workerId: deps.config.workerId,
           gitAvailable,
           sandboxAvailable,
-          sandboxReason: docker.reason,
+          sandboxReason:
+            !deps.config.sandboxEnabled
+              ? "Isolated container execution is not configured for this environment."
+              : docker.reason,
           terminalAvailable,
           terminalReason,
           storageMode: deps.config.workspaceStorageMode,

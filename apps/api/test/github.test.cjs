@@ -562,10 +562,13 @@ function createGitHubTestEnv(options = {}) {
         state.projectRepos.set(row.id, row);
         return { ...row, installation: include?.installation ? state.installations.get(row.installationId) : undefined };
       },
-      update: async ({ where, data }) => {
+      update: async ({ where, data, include }) => {
         const row = state.projectRepos.get(where.id);
         Object.assign(row, data, { updatedAt: new Date() });
-        return { ...row };
+        return {
+          ...row,
+          installation: include?.installation ? state.installations.get(row.installationId) : undefined,
+        };
       },
       updateMany: async ({ where, data }) => {
         let count = 0;
@@ -1427,4 +1430,20 @@ test("GitHub App slug validation, safe URL normalization, private key PEM format
     process.env.GITHUB_APP_SLUG = prevEnv.appSlug;
     process.env.GITHUB_APP_PRIVATE_KEY = prevEnv.pem;
   }
+});
+
+test("Authorized manager can list and update selected baseBranch on an already-connected repository", async () => {
+  const env = createGitHubTestEnv();
+  const { org, project } = await setupAuthorizedProject(env);
+  await env.github.connectRepository("owner", org.id, project.id, {
+    githubInstallationId: "77001",
+    githubRepoId: "55001",
+    baseBranch: "main",
+  });
+  const branches = await env.github.listConnectedRepositoryBranches("owner", org.id, project.id, 1);
+  assert.deepEqual(branches, ["develop", "main"]);
+  const updated = await env.github.updateSelectedBranch("owner", org.id, project.id, {
+    baseBranch: "develop",
+  });
+  assert.equal(updated.baseBranch, "develop");
 });

@@ -781,3 +781,80 @@ test("Shared Tasks views, description search protection, strict task access cont
     (err) => err.getStatus() === 409,
   );
 });
+
+test("Inline role updates support predefined/custom reassignment while blocking privilege escalation", async () => {
+  const env = createExtendedTestEnv();
+  env.seedUser("u_owner", "Owner", "owner@example.com");
+  env.seedUser("u_pm", "PM User", "pm@example.com");
+  env.seedUser("u_dev", "Dev User", "dev@example.com");
+
+  const org = await env.orgs.createOrganization("u_owner", { name: "RoleUpdateOrg" });
+  for (const [id, email] of [
+    ["u_pm", "pm@example.com"],
+    ["u_dev", "dev@example.com"],
+  ]) {
+    const inv = await env.invitations.createInvitation("u_owner", "OWNER", org.id, {
+      email,
+      role: "MEMBER",
+    });
+    await env.invitations.acceptInvitation(id, inv.token);
+  }
+
+  const proj = await env.projects.createProject("u_owner", "OWNER", org.id, {
+    name: "Payments",
+    key: "PAY",
+    projectManagerId: "u_pm",
+  });
+
+  // Initial contributor assignment -> BACKEND_DEVELOPER
+  await env.projects.assignRole("u_owner", "OWNER", null, org.id, proj.id, {
+    userId: "u_dev",
+    roleKey: "BACKEND_DEVELOPER",
+  });
+  let devCtx = await env.authz.requireProjectAccess("u_dev", org.id, proj.id, "view");
+  assert.equal(devCtx.projectContext.roleKey, "BACKEND_DEVELOPER");
+  assert.equal(devCtx.projectContext.roleLabel, "Backend Developer");
+
+  // Reassign inline from BACKEND_DEVELOPER -> QA_ENGINEER cleanly
+  const pmCtx = await env.authz.requireProjectAccess("u_pm", org.id, proj.id, "manage");
+  await env.projects.assignRole("u_pm", "MEMBER", pmCtx.projectContext.projectRole, org.id, proj.id, {
+    userId: "u_dev",
+    roleKey: "QA_ENGINEER",
+  });
+  devCtx = await env.authz.requireProjectAccess("u_dev", org.id, proj.id, "view");
+  assert.equal(devCtx.projectContext.roleKey, "QA_ENGINEER");
+  assert.equal(devCtx.projectContext.roleLabel, "QA Engineer");
+
+  // Reassign inline to a custom role -> SOFTWARE_DEVELOPER cleanly
+  const secRole = await env.projects.createCustomRole("u_owner", "OWNER", org.id, proj.id, {
+    name: "Security Reviewer",
+    templateKey: "REVIEWER",
+    capabilities: { viewProject: true, viewTaskSummaries: true, openAssignedTasks: true, reviewCode: true },
+  });
+  await env.projects.assignRole("u_pm", "MEMBER", pmCtx.projectContext.projectRole, org.id, proj.id, {
+    userId: "u_dev",
+    roleDefinitionId: secRole.id,
+  });
+  devCtx = await env.authz.requireProjectAccess("u_dev", org.id, proj.id, "view");
+  assert.equal(devCtx.projectContext.roleKey, "CUSTOM");
+  assert.equal(devCtx.projectContext.roleLabel, "Security Reviewer");
+
+  // Privilege escalation attempt: PM cannot promote contributor (or self) to PROJECT_MANAGER
+  await assert.rejects(
+    () =>
+      env.projects.assignRole("u_pm", "MEMBER", pmCtx.projectContext.projectRole, org.id, proj.id, {
+        userId: "u_dev",
+        roleKey: "PROJECT_MANAGER",
+      }),
+    (err) => err.getStatus() === 403,
+  );
+  await assert.rejects(
+    () =>
+      env.projects.assignRole("u_pm", "MEMBER", pmCtx.projectContext.projectRole, org.id, proj.id, {
+        userId: "u_pm",
+        roleKey: "PROJECT_MANAGER",
+        canRunAi: true,
+      }),
+    (err) => err.getStatus() === 403,
+  );
+});

@@ -225,6 +225,9 @@ export function AppShell({
     activeOrganization?.role === "OWNER" || activeOrganization?.role === "ADMIN";
 
   const breadcrumbs = buildBreadcrumbs(pathname, activeOrganization?.name ?? null);
+  const isWideWorkbench =
+    /^\/app\/projects\/[^/]+\/(ide|tasks)(\/|$)/.test(pathname) ||
+    pathname.startsWith("/app/tasks");
   const displayName = user.name?.trim() || user.email;
   const safeImage = user.image && /^https:\/\//.test(user.image) ? user.image : null;
 
@@ -541,7 +544,7 @@ export function AppShell({
           </div>
         </header>
 
-        <main id="main" className="app-main">
+        <main id="main" className={isWideWorkbench ? "app-main app-main-wide" : "app-main"}>
           {children}
         </main>
       </div>

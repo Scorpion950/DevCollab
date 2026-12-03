@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState, useState, useTransition } from "react";
-import { Check, CircleAlert, CircleCheck, Copy, MailPlus, XCircle } from "lucide-react";
+import { Check, CircleCheck, Copy, MailPlus, XCircle } from "lucide-react";
 import type { OrganizationInvitationDto, OrganizationRole } from "@devcollab/shared";
 import {
   createInvitationAction,
@@ -9,6 +9,7 @@ import {
   type ActionState,
 } from "@/app/app/actions";
 import { Button } from "@/components/ui/button";
+import { StatusBanner } from "../ui/status-banner";
 import { ConfirmDialog } from "./confirm-dialog";
 
 function formatDate(iso: string) {
@@ -116,12 +117,7 @@ export function InvitationsManager({
           </div>
 
           {createState.error && (
-            <p className="banner banner-error" role="alert">
-              <span className="inline-actions">
-                <CircleAlert size={16} />
-                {createState.error}
-              </span>
-            </p>
+            <StatusBanner variant="error" message={createState.error} />
           )}
 
           <div>
@@ -173,20 +169,18 @@ export function InvitationsManager({
       </section>
 
       {actionFeedback?.error && (
-        <p className="banner banner-error" role="alert">
-          <span className="inline-actions">
-            <CircleAlert size={16} />
-            {actionFeedback.error}
-          </span>
-        </p>
+        <StatusBanner
+          variant="error"
+          message={actionFeedback.error}
+          onDismiss={() => setActionFeedback(null)}
+        />
       )}
       {actionFeedback?.success && (
-        <p className="banner banner-success" role="status">
-          <span className="inline-actions">
-            <CircleCheck size={16} />
-            {actionFeedback.success}
-          </span>
-        </p>
+        <StatusBanner
+          variant="success"
+          message={actionFeedback.success}
+          onDismiss={() => setActionFeedback(null)}
+        />
       )}
 
       <section className="app-card" aria-labelledby="invitations-list-heading">

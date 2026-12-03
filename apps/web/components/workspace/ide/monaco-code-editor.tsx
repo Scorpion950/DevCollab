@@ -56,7 +56,25 @@ export function MonacoCodeEditor({
   const selectionRef = useRef(onSelectionChange);
   const editorRef = useRef<MonacoEditorNs.IStandaloneCodeEditor | null>(null);
   const monacoRef = useRef<MonacoRuntimeApi | null>(null);
+  const hostRef = useRef<HTMLDivElement | null>(null);
   const [mountSeq, setMountSeq] = useState(0);
+
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let raf = 0;
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        editorRef.current?.layout();
+      });
+    });
+    ro.observe(el);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [mountSeq]);
 
   useEffect(() => {
     saveRef.current = onSave;
@@ -188,35 +206,37 @@ export function MonacoCodeEditor({
   };
 
   return (
-    <Editor
-      key={`${filePath}::${collabBinding ? `collab-${collabBinding.docKey || "active"}` : "local"}`}
-      height="100%"
-      width="100%"
-      path={filePath}
-      language={language}
-      {...(collabBinding
-        ? { defaultValue: value }
-        : {
-            value,
-            onChange: (next) => onChange(next ?? ""),
-          })}
-      theme={theme === "light" ? "vs" : "vs-dark"}
-      onMount={handleMount}
-      loading={<div className="ide-editor-placeholder">Loading Monaco editor…</div>}
-      options={{
-        readOnly,
-        wordWrap,
-        tabSize,
-        minimap: { enabled: false },
-        fontSize: 13,
-        fontFamily: "IBM Plex Mono, ui-monospace, SFMono-Regular, Menlo, monospace",
-        lineNumbers: "on",
-        renderLineHighlight: "all",
-        scrollBeyondLastLine: false,
-        automaticLayout: true,
-        smoothScrolling: false,
-        padding: { top: 10, bottom: 10 },
-      }}
-    />
+    <div ref={hostRef} style={{ width: "100%", height: "100%", minWidth: 0, minHeight: 0 }}>
+      <Editor
+        key={`${filePath}::${collabBinding ? `collab-${collabBinding.docKey || "active"}` : "local"}`}
+        height="100%"
+        width="100%"
+        path={filePath}
+        language={language}
+        {...(collabBinding
+          ? { defaultValue: value }
+          : {
+              value,
+              onChange: (next) => onChange(next ?? ""),
+            })}
+        theme={theme === "light" ? "vs" : "vs-dark"}
+        onMount={handleMount}
+        loading={<div className="ide-editor-placeholder">Loading Monaco editor…</div>}
+        options={{
+          readOnly,
+          wordWrap,
+          tabSize,
+          minimap: { enabled: false },
+          fontSize: 13,
+          fontFamily: "IBM Plex Mono, ui-monospace, SFMono-Regular, Menlo, monospace",
+          lineNumbers: "on",
+          renderLineHighlight: "all",
+          scrollBeyondLastLine: false,
+          automaticLayout: true,
+          smoothScrolling: false,
+          padding: { top: 10, bottom: 10 },
+        }}
+      />
+    </div>
   );
 }

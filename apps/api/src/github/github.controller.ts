@@ -127,6 +127,37 @@ export class ProjectGitHubController {
     return this.github.disconnectRepository(request.userId, orgId, projectId);
   }
 
+  @Get("repository/branches")
+  @RequireProjectAccess("manage")
+  @Header("Cache-Control", "private, no-store")
+  async listConnectedBranches(
+    @Req() request: ScopedRequest,
+    @Param("orgId") orgId: string,
+    @Param("projectId") projectId: string,
+    @Query("page") page?: string,
+  ) {
+    if (!request.userId) throw new UnauthorizedException();
+    return this.github.listConnectedRepositoryBranches(
+      request.userId,
+      orgId,
+      projectId,
+      requirePositiveIntParam(page || "1", "page"),
+    );
+  }
+
+  @Patch("repository/branch")
+  @RequireProjectAccess("manage")
+  @UseGuards(WriteRateLimitGuard)
+  async updateSelectedBranch(
+    @Req() request: ScopedRequest,
+    @Param("orgId") orgId: string,
+    @Param("projectId") projectId: string,
+    @Body() body: { baseBranch?: unknown },
+  ) {
+    if (!request.userId) throw new UnauthorizedException();
+    return this.github.updateSelectedBranch(request.userId, orgId, projectId, body ?? {});
+  }
+
   @Post("sync")
   @RequireProjectAccess("view")
   @UseGuards(WriteRateLimitGuard)

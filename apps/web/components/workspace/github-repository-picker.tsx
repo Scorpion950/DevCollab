@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import type { GitHubAvailableRepoDto } from "@devcollab/shared";
 import { Button } from "@/components/ui/button";
+import { StatusBanner } from "../ui/status-banner";
 
 export function GitHubRepositoryPicker({ projectId, installationId, onSelect }: {
   projectId: string;
@@ -90,6 +91,16 @@ export function GitHubRepositoryPicker({ projectId, installationId, onSelect }: 
       </label>
       {moreBranches && <Button type="button" variant="secondary" disabled={loading} onClick={() => setBranchPage(branchPage + 1)}>Load more branches</Button>}
     </>}
-    {error && <p className="banner banner-error" role="alert">{error} <button type="button" onClick={() => setRetry(retry + 1)}>Retry</button></p>}
+    {error && (
+      <StatusBanner
+        variant="error"
+        message={error}
+        action={
+          <Button type="button" variant="secondary" size="compact" onClick={() => setRetry(retry + 1)}>
+            Retry
+          </Button>
+        }
+      />
+    )}
   </div>;
 }

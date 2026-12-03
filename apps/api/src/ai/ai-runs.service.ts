@@ -17,7 +17,7 @@ import type {
   ProjectAiOverviewDto,
   TaskAgentWorkspaceDto,
 } from "@devcollab/shared";
-import { scrubSecrets } from "@devcollab/ai-core";
+import { formatAiProviderLabel, scrubSecrets } from "@devcollab/ai-core";
 import { AnalyticsCacheService } from "../analytics/analytics-cache.service";
 import type { ProjectContext } from "../authorization/authorization.constants";
 import { DatabaseService } from "../database/database.service";
@@ -138,6 +138,7 @@ export class AiRunsService {
         where: {
           organizationId: orgId,
           projectId,
+          status: { in: ["PLANNING", "RUNNING"] },
           workerId: { not: null },
           leaseExpiresAt: { gt: now },
         },
@@ -148,6 +149,7 @@ export class AiRunsService {
           organizationId: orgId,
           projectId,
           status: { in: ["QUEUED", "RUNNING"] },
+          cancelRequestedAt: null,
           workerId: null,
           updatedAt: { lt: staleThreshold },
         },
@@ -248,6 +250,9 @@ export class AiRunsService {
       allowDeveloperAiRuns: projectContext.project.allowDeveloperAiRuns,
       aiConfigured,
       provider: ai.provider ?? null,
+      providerLabel: aiConfigured
+        ? formatAiProviderLabel(ai.provider, ai.model, ai.apiBaseUrl)
+        : null,
       model: ai.model ?? null,
       repositoryConnected,
       repoFullName: repo?.fullName ?? null,
@@ -1202,10 +1207,24 @@ export class AiRunsService {
       throw new ServiceUnavailableException("AI provider is not configured on this server.");
     }
 
+    const ai = this.aiConfig.getConfiguration();
+
     await this.db.prisma.$transaction(async (tx) => {
       const run = await tx.agentRun.findFirst({
         where: { id: runId, organizationId: orgId, projectId },
         include: {
+          task: {
+            select: {
+              id: true,
+              identifier: true,
+              title: true,
+              description: true,
+              status: true,
+              priority: true,
+              labels: true,
+              archivedAt: true,
+            },
+          },
           plans: { orderBy: [{ version: "desc" }], take: 3 },
         },
       });
@@ -1230,6 +1249,32 @@ export class AiRunsService {
         throw new ConflictException("Another AI run is currently active for this task.");
       }
 
+      const connectedRepo = await tx.projectRepository.findFirst({
+        where: {
+          organizationId: orgId,
+          projectId,
+          status: "CONNECTED",
+          installation: { status: "ACTIVE" },
+        },
+        select: { id: true },
+      });
+      if (!connectedRepo) {
+        throw new BadRequestException(
+          "Connect an active GitHub repository before retrying this AI run.",
+        );
+      }
+
+      const stale = this.evaluateStaleContext(
+        run,
+        run.task,
+        connectedRepo.id,
+      );
+      if (stale.isStale) {
+        throw new ConflictException(
+          `${stale.reason ?? "Run baseline context changed."} Start a new AI run instead of retrying stale execution.`,
+        );
+      }
+
       const approvedPlan = run.plans.find((p) => p.status === "APPROVED");
       const nextStatus: AgentRunStatus = approvedPlan ? "RUNNING" : "QUEUED";
 
@@ -1239,6 +1284,9 @@ export class AiRunsService {
           status: nextStatus,
           requestedPhase: approvedPlan ? "EXECUTE" : "PLAN",
           currentStage: approvedPlan ? "QUEUED_EXECUTION" : "QUEUED_PLANNING",
+          provider: ai.provider!,
+          model: ai.model!,
+          attemptCount: 0,
           workerId: null,
           leaseExpiresAt: null,
           cancelRequestedAt: null,
@@ -1258,8 +1306,14 @@ export class AiRunsService {
           statusFrom: "FAILED",
           statusTo: nextStatus,
           message: approvedPlan
-            ? "Retrying execution of approved plan."
-            : "Retrying AI planning stage.",
+            ? `Retrying execution of approved plan with ${formatAiProviderLabel(ai.provider, ai.model, ai.apiBaseUrl)} (${ai.model}).`
+            : `Retrying AI planning stage with ${formatAiProviderLabel(ai.provider, ai.model, ai.apiBaseUrl)} (${ai.model}).`,
+          metadata: {
+            previousProvider: run.provider,
+            previousModel: run.model,
+            provider: ai.provider,
+            model: ai.model,
+          },
         },
       });
     });

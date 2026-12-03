@@ -7,14 +7,18 @@ const { gzipSync } = require("node:zlib");
 
 const {
   AiProviderClient,
+  AiProviderError,
   PatchValidationError,
   TarExtractionError,
   applyValidatedPatchToDirectory,
   extractSafeTarGz,
   frameUntrustedRepoFiles,
+  formatAiProviderLabel,
   isSensitiveOrBlockedPath,
+  reconcileRawUnifiedDiffWithWorkDir,
   scrubSecrets,
   selectRepositoryContextCandidates,
+  synthesizeUnifiedDiffFromOperations,
   validateAndParseUnifiedDiff,
 } = require("@devcollab/ai-core");
 const { SandboxRunner } = require("../dist/sandbox-runner.js");
@@ -585,4 +589,246 @@ test("Worker processor claims queued run atomically, runs planning -> approved e
   assert.equal(processedBadPatch, true);
   assert.equal(runs.get("run_1").status, "FAILED");
   assert.ok(events.some((e) => e.eventType === "PATCH_REJECTED"));
+});
+
+test("Calculator regression: structured operations, hunk count mismatch reconciliation, and bounded repair", async () => {
+  const workDir = await mkdtemp(path.join(tmpdir(), "devcollab-calc-patch-"));
+  try {
+    const calculatorJs = [
+      "function add(a, b) {",
+      "  return a - b;",
+      "}",
+      "",
+      "function subtract(a, b) {",
+      "  return a - b;",
+      "}",
+      "",
+      "function multiply(a, b) {",
+      "  return a * b;",
+      "}",
+      "",
+      "function divide(a, b) {",
+      "  if (b === 0) throw new Error('Division by zero');",
+      "  return a / b;",
+      "}",
+      "",
+      "module.exports = { add, subtract, multiply, divide };",
+      "",
+    ].join("\n");
+    await writeFile(path.join(workDir, "calculator.js"), calculatorJs, "utf8");
+
+    // 1. Deterministic diff synthesis from structured edits preserves sibling functions
+    const synthesized = await synthesizeUnifiedDiffFromOperations(workDir, [
+      {
+        action: "modify",
+        path: "calculator.js",
+        edits: [
+          {
+            oldText: "function add(a, b) {\n  return a - b;\n}",
+            newText: "function add(a, b) {\n  return a + b;\n}",
+          },
+        ],
+      },
+    ]);
+    assert.equal(synthesized.filesChangedCount, 1);
+    assert.equal(synthesized.additionsCount, 1);
+    assert.equal(synthesized.deletionsCount, 1);
+    assert.ok(synthesized.rawPatch.includes("-  return a - b;"));
+    assert.ok(synthesized.rawPatch.includes("+  return a + b;"));
+
+    // 2. Regression: raw LLM diff with wrong @@ -6,+6 vs actual 13 lines still reconciles ONLY against exact disk lines
+    const miscountedDiff = [
+      "diff --git a/calculator.js b/calculator.js",
+      "--- a/calculator.js",
+      "+++ b/calculator.js",
+      "@@ -1,6 +1,6 @@",
+      " function add(a, b) {",
+      "-  return a - b;",
+      "+  return a + b;",
+      " }",
+      " ",
+      " function subtract(a, b) {",
+      "   return a - b;",
+      " }",
+      " ",
+      " function multiply(a, b) {",
+      "   return a * b;",
+      " }",
+      " ",
+    ].join("\n");
+    assert.throws(
+      () => validateAndParseUnifiedDiff(miscountedDiff),
+      /Hunk line count mismatch/,
+    );
+    const reconciled = await reconcileRawUnifiedDiffWithWorkDir(workDir, miscountedDiff);
+    assert.equal(reconciled.filesChangedCount, 1);
+    assert.equal(reconciled.additionsCount, 1);
+    assert.equal(reconciled.deletionsCount, 1);
+
+    // 3. Invalid deletion context MUST still fail (never weakened!)
+    const nonMatchingDiff = [
+      "diff --git a/calculator.js b/calculator.js",
+      "--- a/calculator.js",
+      "+++ b/calculator.js",
+      "@@ -1,3 +1,3 @@",
+      " function add(a, b) {",
+      "-  return a * 999;",
+      "+  return a + b;",
+      " }",
+    ].join("\n");
+    await assert.rejects(
+      () => reconcileRawUnifiedDiffWithWorkDir(workDir, nonMatchingDiff),
+      PatchValidationError,
+    );
+
+    // 4. Restricted / traversal path fails with securityViolation even when reconciled
+    await assert.rejects(
+      () =>
+        synthesizeUnifiedDiffFromOperations(workDir, [
+          { action: "create", path: ".env.local", content: "SECRET=1" },
+        ]),
+      (err) => err instanceof PatchValidationError && err.securityViolation === true,
+    );
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
+});
+
+test("NVIDIA NIM compatibility: response_format fallback, <think> stripping, quota vs rate limit differentiation, and bounded worker repair", async () => {
+  assert.equal(
+    formatAiProviderLabel("openai-compatible", "nvidia/nemotron-3.5-lightning-30b-a3b", "https://integrate.api.nvidia.com/v1"),
+    "NVIDIA NIM",
+  );
+
+  // 1. response_format unsupported triggers ONE fallback without response_format + strips <think>
+  const client = new AiProviderClient({
+    provider: "openai-compatible",
+    model: "nvidia/nemotron-3.5-lightning-30b-a3b",
+    apiKey: "nvapi-secret-xyz",
+    apiBaseUrl: "https://integrate.api.nvidia.com/v1",
+    timeoutMs: 5000,
+    priceInputPer1m: 0,
+    priceOutputPer1m: 0,
+  });
+  let postCalls = [];
+  client.setTransportForTesting({
+    async postJson(_url, _headers, body) {
+      postCalls.push(body);
+      if (postCalls.length === 1) {
+        return {
+          status: 400,
+          headers: { get: () => null },
+          text: JSON.stringify({ error: { message: "response_format json_object is not supported by this model" } }),
+        };
+      }
+      return {
+        status: 200,
+        headers: { get: () => null },
+        text: JSON.stringify({
+          choices: [
+            {
+              message: {
+                content:
+                  '<think>Let me analyze calculator.js carefully</think>{"summary":"Fix add operator","operations":[{"action":"modify","path":"src/math.js","edits":[{"oldText":"return a - b;","newText":"return a + b;"}]}],"suggestedChecks":["node --test"]}',
+              },
+            },
+          ],
+          usage: { prompt_tokens: 120, completion_tokens: 45 },
+        }),
+      };
+    },
+  });
+  const impl = await client.generateImplementation({
+    taskIdentifier: "CALC-1",
+    taskTitle: "Fix add",
+    taskDescription: null,
+    repoFullName: "acme/calc",
+    baseCommitSha: "abc1234",
+    approvedPlanSummary: "Fix addition operator",
+    approvedSteps: [],
+    framedFilesContext: "",
+  });
+  assert.equal(postCalls.length, 2);
+  assert.ok("response_format" in postCalls[0]);
+  assert.equal("response_format" in postCalls[1], false);
+  assert.equal(impl.implementation.operations.length, 1);
+
+  // 2. Quota exhausted must NOT auto-retry
+  let quotaCalls = 0;
+  client.setTransportForTesting({
+    async postJson() {
+      quotaCalls += 1;
+      return {
+        status: 429,
+        headers: { get: () => "1" },
+        text: JSON.stringify({ error: { code: "insufficient_quota", message: "Credits exhausted for nvapi-secret-xyz" } }),
+      };
+    },
+  });
+  await assert.rejects(
+    () =>
+      client.generatePlan({
+        taskIdentifier: "CALC-1",
+        taskTitle: "Fix add",
+        taskDescription: null,
+        repoFullName: "acme/calc",
+        baseBranch: "main",
+        framedFilesContext: "",
+      }),
+    (err) => err instanceof AiProviderError && err.code === "AI_QUOTA_EXHAUSTED" && !err.message.includes("nvapi-secret-xyz"),
+  );
+  assert.equal(quotaCalls, 1);
+
+  // 3. Unknown model returns AI_MODEL_NOT_FOUND without retrying
+  let modelCalls = 0;
+  client.setTransportForTesting({
+    async postJson() {
+      modelCalls += 1;
+      return {
+        status: 404,
+        headers: { get: () => null },
+        text: JSON.stringify({ error: { code: "model_not_found", message: "Unknown model" } }),
+      };
+    },
+  });
+  await assert.rejects(
+    () =>
+      client.generatePlan({
+        taskIdentifier: "CALC-1",
+        taskTitle: "Fix add",
+        taskDescription: null,
+        repoFullName: "acme/calc",
+        baseBranch: "main",
+        framedFilesContext: "",
+      }),
+    (err) => err instanceof AiProviderError && err.code === "AI_MODEL_NOT_FOUND",
+  );
+  assert.equal(modelCalls, 1);
+
+  // 4. Streaming strips internal <think> reasoning tags cleanly
+  const chunks = [];
+  client.setTransportForTesting({
+    async postJson() {
+      throw new Error("unused");
+    },
+    async streamPost() {
+      const encoder = new TextEncoder();
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"<think>hidden thought"}}]}\n\n'));
+          controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"</think>Visible answer."}}]}\n\n'));
+          controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+          controller.close();
+        },
+      });
+      return { status: 200, headers: { get: () => null }, body };
+    },
+  });
+  const streamed = await client.streamAssistantChat({
+    systemPrompt: "sys",
+    messages: [{ role: "user", content: "hi" }],
+    onDelta: (c) => chunks.push(c),
+  });
+  assert.equal(streamed.content, "Visible answer.");
+  assert.ok(!chunks.join("").includes("hidden thought"));
 });

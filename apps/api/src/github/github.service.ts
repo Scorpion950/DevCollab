@@ -527,6 +527,73 @@ export class GitHubService {
     return { disconnected: true };
   }
 
+  async listConnectedRepositoryBranches(
+    actorUserId: string,
+    orgId: string,
+    projectId: string,
+    page = 1,
+  ): Promise<string[]> {
+    await this.authz.requireProjectAccess(actorUserId, orgId, projectId, "manage");
+    const existing = await this.requireConnectedProjectRepo(orgId, projectId);
+    const repo = await this.client.getRepositoryById(
+      existing.installation.githubInstallationId,
+      existing.githubRepoId,
+    );
+    const branches = await this.client.listBranches(
+      existing.installation.githubInstallationId,
+      repo.owner.login,
+      repo.name,
+      page,
+    );
+    return branches.map((b) => b.name);
+  }
+
+  async updateSelectedBranch(
+    actorUserId: string,
+    orgId: string,
+    projectId: string,
+    body: { baseBranch?: unknown },
+  ): Promise<ProjectRepositoryDto> {
+    await this.authz.requireProjectAccess(actorUserId, orgId, projectId, "manage");
+    await this.requireActiveProject(orgId, projectId);
+    const existing = await this.requireConnectedProjectRepo(orgId, projectId);
+    const baseBranch = typeof body?.baseBranch === "string" ? body.baseBranch.trim() : "";
+    if (!baseBranch || baseBranch.length > 255) {
+      throw new BadRequestException("Select an existing repository branch.");
+    }
+    const repo = await this.client.getRepositoryById(
+      existing.installation.githubInstallationId,
+      existing.githubRepoId,
+    );
+    await this.client.getBranch(
+      existing.installation.githubInstallationId,
+      repo.owner.login,
+      repo.name,
+      baseBranch,
+    );
+    await this.authz.requireProjectAccess(actorUserId, orgId, projectId, "manage");
+
+    const updated = await this.db.prisma.$transaction(async (tx) => {
+      const row = await tx.projectRepository.update({
+        where: { id: existing.id },
+        data: { baseBranch },
+        include: { installation: true },
+      });
+      await tx.organizationAuditLog.create({
+        data: {
+          organizationId: orgId,
+          projectId,
+          actorId: actorUserId,
+          action: "GITHUB_REPO_BRANCH_UPDATED",
+          summary: `Changed default base branch for ${row.fullName} to ${baseBranch}`,
+        },
+      });
+      return row;
+    });
+
+    return toProjectRepositoryDto(updated, true);
+  }
+
   async getRepositoryOverview(
     orgId: string,
     projectId: string,

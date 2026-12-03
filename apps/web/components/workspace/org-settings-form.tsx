@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState, useState, useTransition } from "react";
-import { CircleAlert, CircleCheck, LogOut } from "lucide-react";
+import { LogOut } from "lucide-react";
 import type { OrganizationSummary } from "@devcollab/shared";
 import {
   completeOrganizationAction,
@@ -14,6 +14,7 @@ import {
   type ActionState,
 } from "@/app/app/actions";
 import { Button } from "@/components/ui/button";
+import { StatusBanner } from "../ui/status-banner";
 import { ConfirmDialog } from "./confirm-dialog";
 
 export function OrgSettingsForm({
@@ -137,20 +138,10 @@ export function OrgSettingsForm({
           </label>
 
           {state.error && (
-            <p className="banner banner-error" role="alert">
-              <span className="inline-actions">
-                <CircleAlert size={16} />
-                {state.error}
-              </span>
-            </p>
+            <StatusBanner variant="error" message={state.error} />
           )}
           {state.success && (
-            <p className="banner banner-success" role="status">
-              <span className="inline-actions">
-                <CircleCheck size={16} />
-                {state.success}
-              </span>
-            </p>
+            <StatusBanner variant="success" message={state.success} />
           )}
 
           <div>
@@ -169,14 +160,18 @@ export function OrgSettingsForm({
           </div>
 
           {lifecycleFeedback?.error && (
-            <p className="banner banner-error" role="alert">
-              <CircleAlert size={16} /> {lifecycleFeedback.error}
-            </p>
+            <StatusBanner
+              variant="error"
+              message={lifecycleFeedback.error}
+              onDismiss={() => setLifecycleFeedback(null)}
+            />
           )}
           {lifecycleFeedback?.success && (
-            <p className="banner banner-success" role="status">
-              <CircleCheck size={16} /> {lifecycleFeedback.success}
-            </p>
+            <StatusBanner
+              variant="success"
+              message={lifecycleFeedback.success}
+              onDismiss={() => setLifecycleFeedback(null)}
+            />
           )}
 
           {organization.lifecycleStatus === "ACTIVE" && (
@@ -229,22 +224,30 @@ export function OrgSettingsForm({
           )}
 
           {organization.lifecycleStatus === "PENDING_DELETION" && (
-            <div>
-              <p className="banner banner-warning" role="status" style={{ marginBottom: "1rem" }}>
-                Organization scheduled for permanent deletion
-                {organization.scheduledDeletionAt
-                  ? ` on ${new Date(organization.scheduledDeletionAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`
-                  : ""}.
-              </p>
-              <Button
-                type="button"
-                variant="secondary"
-                size="compact"
-                disabled={lifecycleBusy}
-                onClick={() => runLifecycle(() => cancelOrganizationDeletionAction(organization.id))}
-              >
-                Cancel Deletion
-              </Button>
+            <div className="form-stack">
+              <StatusBanner
+                variant="warning"
+                message={`Organization scheduled for permanent deletion${
+                  organization.scheduledDeletionAt
+                    ? ` on ${new Date(organization.scheduledDeletionAt).toLocaleDateString("en-US", {
+                        month: "short",
+                        day: "numeric",
+                        year: "numeric",
+                      })}`
+                    : ""
+                }.`}
+              />
+              <div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="compact"
+                  disabled={lifecycleBusy}
+                  onClick={() => runLifecycle(() => cancelOrganizationDeletionAction(organization.id))}
+                >
+                  Cancel Deletion
+                </Button>
+              </div>
             </div>
           )}
         </section>
@@ -260,12 +263,13 @@ export function OrgSettingsForm({
         </p>
 
         {leaveFeedback?.error && (
-          <p className="banner banner-error" role="alert" style={{ marginBottom: "1rem" }}>
-            <span className="inline-actions">
-              <CircleAlert size={16} />
-              {leaveFeedback.error}
-            </span>
-          </p>
+          <div style={{ marginBottom: "1rem" }}>
+            <StatusBanner
+              variant="error"
+              message={leaveFeedback.error}
+              onDismiss={() => setLeaveFeedback(null)}
+            />
+          </div>
         )}
 
         <button

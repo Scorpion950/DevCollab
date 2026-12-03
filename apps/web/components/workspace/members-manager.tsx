@@ -3,7 +3,7 @@
 import { useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { CircleAlert, CircleCheck, Crown, LogOut, MailPlus, Trash2 } from "lucide-react";
+import { Crown, LogOut, MailPlus, Trash2 } from "lucide-react";
 import type { OrganizationMemberDto, OrganizationRole } from "@devcollab/shared";
 import {
   leaveOrganizationAction,
@@ -13,6 +13,7 @@ import {
   type ActionState,
 } from "@/app/app/actions";
 import { Button } from "@/components/ui/button";
+import { StatusBanner } from "../ui/status-banner";
 import { ConfirmDialog } from "./confirm-dialog";
 
 function formatDate(iso: string) {
@@ -121,27 +122,25 @@ export function MembersManager({
       </header>
 
       {actorIsLastOwner && (
-        <p className="banner banner-neutral">
-          You are the sole Owner of {orgName}. Transfer ownership to another member before
-          changing your role or leaving the organization.
-        </p>
+        <StatusBanner
+          variant="info"
+          message={`You are the sole Owner of ${orgName}. Transfer ownership to another member before changing your role or leaving the organization.`}
+        />
       )}
 
       {feedback?.error && (
-        <p className="banner banner-error" role="alert">
-          <span className="inline-actions">
-            <CircleAlert size={16} />
-            {feedback.error}
-          </span>
-        </p>
+        <StatusBanner
+          variant="error"
+          message={feedback.error}
+          onDismiss={() => setFeedback(null)}
+        />
       )}
       {feedback?.success && (
-        <p className="banner banner-success" role="status">
-          <span className="inline-actions">
-            <CircleCheck size={16} />
-            {feedback.success}
-          </span>
-        </p>
+        <StatusBanner
+          variant="success"
+          message={feedback.success}
+          onDismiss={() => setFeedback(null)}
+        />
       )}
 
       <section className="app-card">

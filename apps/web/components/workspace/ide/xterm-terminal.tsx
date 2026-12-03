@@ -39,7 +39,7 @@ export function XtermTerminal({
 
   useEffect(() => {
     const el = containerRef.current;
-    if (!el) return;
+    if (!el || !canUseTerminal) return;
 
     const term = new Terminal({
       cursorBlink: true,
@@ -77,9 +77,7 @@ export function XtermTerminal({
     termRef.current = term;
     fitRef.current = fitAddon;
 
-    if (!canUseRef.current) {
-      term.writeln(`[Sandbox terminal unavailable] ${reasonRef.current}`);
-    } else {
+    if (canUseRef.current) {
       term.writeln("Click 'Connect shell' to launch an isolated workspace container session.");
     }
 
@@ -92,7 +90,7 @@ export function XtermTerminal({
       termRef.current = null;
       fitRef.current = null;
     };
-  }, [workspaceId, theme]);
+  }, [workspaceId, theme, canUseTerminal]);
 
   async function handleConnect() {
     if (!canUseTerminal) return;
@@ -163,6 +161,20 @@ export function XtermTerminal({
     wsRef.current = null;
     setConnState("idle");
     setStatusMessage("Disconnected.");
+  }
+
+  if (!canUseTerminal) {
+    return (
+      <div className="ide-terminal-unavailable">
+        <ShieldAlert size={18} aria-hidden="true" />
+        <div>
+          <strong>Terminal unavailable</strong>
+          <p className="field-hint" style={{ margin: ".2rem 0 0" }}>
+            {disabledReason || "Isolated execution is not configured for this environment."}
+          </p>
+        </div>
+      </div>
+    );
   }
 
   return (

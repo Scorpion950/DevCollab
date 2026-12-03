@@ -4,17 +4,21 @@ import path from "node:path";
 import type { PrismaClient } from "@devcollab/database";
 import {
   AiProviderClient,
+  AiProviderError,
   GitHubSourceClient,
+  PatchValidationError,
   applyValidatedPatchToDirectory,
   computeUsageCostFromPricing,
   extractSafeTarGz,
   frameUntrustedRepoFiles,
   isSensitiveOrBlockedPath,
+  reconcileRawUnifiedDiffWithWorkDir,
   scrubSecrets,
   selectRepositoryContextCandidates,
+  synthesizeUnifiedDiffFromOperations,
   truncateContextFileContent,
-  validateAndParseUnifiedDiff,
   type AiStageUsage,
+  type ValidatedPatchResult,
 } from "@devcollab/ai-core";
 import type { AgentContextFileDto, AgentPlanStepDto } from "@devcollab/shared";
 import type { WorkerConfig } from "./config.js";
@@ -34,6 +38,7 @@ export interface ClaimedAgentRun {
   taskId: string;
   projectRepositoryId: string | null;
   triggeredById?: string | null;
+  attemptCount?: number;
   status: string;
   requestedPhase: string;
   repoFullName: string;
@@ -132,6 +137,7 @@ export class AgentWorkerProcessor {
             "triggeredById" in candidate
               ? ((candidate as { triggeredById?: string | null }).triggeredById ?? null)
               : null,
+          attemptCount: (typeof candidate.attemptCount === "number" ? candidate.attemptCount : 0) + 1,
           status: claimStatus,
           requestedPhase: candidate.requestedPhase,
           repoFullName: candidate.repoFullName,
@@ -364,6 +370,7 @@ export class AgentWorkerProcessor {
 
     const nextVersion = (priorPlans[0]?.version ?? 0) + 1;
 
+    const attemptTag = `a${claimed.attemptCount ?? 1}`;
     await this.deps.prisma.$transaction(async (tx) => {
       const current = await tx.agentRun.findUnique({
         where: { id: claimed.id },
@@ -395,7 +402,7 @@ export class AgentWorkerProcessor {
         },
       });
 
-      await this.recordUsageInTx(tx, claimed, usage, `plan-v${nextVersion}`);
+      await this.recordUsageInTx(tx, claimed, usage, `plan-v${nextVersion}-${attemptTag}`);
 
       await tx.agentRun.update({
         where: { id: claimed.id },
@@ -524,47 +531,108 @@ export class AgentWorkerProcessor {
     const approvedSteps = Array.isArray(approvedPlan.steps)
       ? (approvedPlan.steps as unknown as AgentPlanStepDto[])
       : [];
+    const nextVersion = (priorProposals[0]?.version ?? 0) + 1;
+    const attemptTag = `a${claimed.attemptCount ?? 1}`;
 
-    const { implementation, usage: implUsage } = await ai.generateImplementation({
-      taskIdentifier: task.identifier,
-      taskTitle: task.title,
-      taskDescription: task.description,
-      repoFullName: repo.fullName,
-      baseCommitSha: claimed.baseCommitSha,
-      approvedPlanSummary: approvedPlan.summary,
-      approvedSteps,
-      framedFilesContext: frameUntrustedRepoFiles(framedContents),
-      revisionFeedback: previousProposalFeedback,
-    });
+    let implementation!: Awaited<ReturnType<AiProviderClient["generateImplementation"]>>["implementation"];
+    const recordedImplUsages: Array<{ callKey: string; usage: AiStageUsage }> = [];
+    let validated!: ValidatedPatchResult;
+    let repairContext: { errorMessage: string; previousRawOutput?: string | null } | null = null;
 
-    await this.ensureNotCancelled(claimed.id);
-
-    // Strictly validate unified diff & apply inside temp workspace BEFORE any tests/review
-    let validated;
-    try {
-      validated = validateAndParseUnifiedDiff(implementation.rawPatch);
-      await applyValidatedPatchToDirectory(tempWorkDir, validated);
-    } catch (patchErr) {
-      await this.deps.prisma.$transaction(async (tx) => {
-        await this.recordUsageInTx(
-          tx,
-          claimed,
-          implUsage,
-          `impl-v${(priorProposals[0]?.version ?? 0) + 1}`,
-        );
-        await tx.agentRunEvent.create({
-          data: {
-            runId: claimed.id,
-            organizationId: claimed.organizationId,
-            projectId: claimed.projectId,
-            eventType: "PATCH_REJECTED",
-            statusFrom: "RUNNING",
-            statusTo: "FAILED",
-            message: patchErr instanceof Error ? patchErr.message : "Patch validation failed.",
-          },
+    for (let tryNum = 1; tryNum <= 2; tryNum += 1) {
+      await this.ensureNotCancelled(claimed.id);
+      let implRes: Awaited<ReturnType<AiProviderClient["generateImplementation"]>>;
+      try {
+        implRes = await ai.generateImplementation({
+          taskIdentifier: task.identifier,
+          taskTitle: task.title,
+          taskDescription: task.description,
+          repoFullName: repo.fullName,
+          baseCommitSha: claimed.baseCommitSha,
+          approvedPlanSummary: approvedPlan.summary,
+          approvedSteps,
+          framedFilesContext: frameUntrustedRepoFiles(framedContents),
+          revisionFeedback: previousProposalFeedback,
+          repairContext,
         });
-      });
-      throw patchErr;
+      } catch (genErr) {
+        const errCode = genErr instanceof AiProviderError ? genErr.code : "";
+        const recoverableFormatErr =
+          tryNum === 1 &&
+          (errCode === "AI_INVALID_JSON_OUTPUT" ||
+            errCode === "AI_INVALID_PATCH_SCHEMA" ||
+            errCode === "AI_EMPTY_OUTPUT");
+        if (recoverableFormatErr) {
+          repairContext = {
+            errorMessage: genErr instanceof Error ? genErr.message : "Invalid structured JSON response.",
+          };
+          await this.deps.prisma.agentRunEvent.create({
+            data: {
+              runId: claimed.id,
+              organizationId: claimed.organizationId,
+              projectId: claimed.projectId,
+              eventType: "EXECUTION_CLAIMED",
+              statusFrom: "RUNNING",
+              statusTo: "RUNNING",
+              message: "Initial AI response was malformed; attempting one bounded structured repair.",
+            },
+          });
+          continue;
+        }
+        throw genErr;
+      }
+
+      implementation = implRes.implementation;
+      const callKey = `impl-v${nextVersion}-${attemptTag}-t${tryNum}`;
+      recordedImplUsages.push({ callKey, usage: implRes.usage });
+      await this.ensureNotCancelled(claimed.id);
+
+      try {
+        if (implementation.operations && implementation.operations.length > 0) {
+          validated = await synthesizeUnifiedDiffFromOperations(tempWorkDir, implementation.operations);
+        } else if (implementation.rawPatch) {
+          validated = await reconcileRawUnifiedDiffWithWorkDir(tempWorkDir, implementation.rawPatch);
+        } else {
+          throw new PatchValidationError("Implementer output missing patch operations.");
+        }
+        await applyValidatedPatchToDirectory(tempWorkDir, validated);
+        break;
+      } catch (patchErr) {
+        const isSecurityErr = patchErr instanceof PatchValidationError && patchErr.securityViolation;
+        if (tryNum === 1 && !isSecurityErr && patchErr instanceof PatchValidationError) {
+          repairContext = { errorMessage: patchErr.message };
+          await this.deps.prisma.agentRunEvent.create({
+            data: {
+              runId: claimed.id,
+              organizationId: claimed.organizationId,
+              projectId: claimed.projectId,
+              eventType: "EXECUTION_CLAIMED",
+              statusFrom: "RUNNING",
+              statusTo: "RUNNING",
+              message: `Initial patch failed verification (${patchErr.message.slice(0, 180)}); running one bounded repair attempt.`,
+            },
+          });
+          continue;
+        }
+
+        await this.deps.prisma.$transaction(async (tx) => {
+          for (const rec of recordedImplUsages) {
+            await this.recordUsageInTx(tx, claimed, rec.usage, rec.callKey);
+          }
+          await tx.agentRunEvent.create({
+            data: {
+              runId: claimed.id,
+              organizationId: claimed.organizationId,
+              projectId: claimed.projectId,
+              eventType: "PATCH_REJECTED",
+              statusFrom: "RUNNING",
+              statusTo: "FAILED",
+              message: patchErr instanceof Error ? patchErr.message : "Patch validation failed.",
+            },
+          });
+        });
+        throw patchErr;
+      }
     }
 
     await this.deps.prisma.agentRunEvent.create({
@@ -603,8 +671,6 @@ export class AgentWorkerProcessor {
       rawPatch: validated.rawPatch,
       testStatusSummary: `${testResult.status}: ${testResult.explanation}`,
     });
-
-    const nextVersion = (priorProposals[0]?.version ?? 0) + 1;
 
     await this.deps.prisma.$transaction(async (tx) => {
       const current = await tx.agentRun.findUnique({
@@ -650,8 +716,10 @@ export class AgentWorkerProcessor {
         },
       });
 
-      await this.recordUsageInTx(tx, claimed, implUsage, `impl-v${nextVersion}`);
-      await this.recordUsageInTx(tx, claimed, reviewUsage, `review-v${nextVersion}`);
+      for (const rec of recordedImplUsages) {
+        await this.recordUsageInTx(tx, claimed, rec.usage, rec.callKey);
+      }
+      await this.recordUsageInTx(tx, claimed, reviewUsage, `review-v${nextVersion}-${attemptTag}`);
 
       await tx.agentRunEvent.create({
         data: {

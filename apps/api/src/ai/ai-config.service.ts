@@ -60,7 +60,7 @@ export class AiConfigService {
       return {
         enabled: false,
         available: false,
-        reason: "Sandboxed execution is disabled (SANDBOX_ENABLED=false); host execution is never used.",
+        reason: "Isolated container execution is not configured for this environment; host execution is never used.",
       };
     }
 

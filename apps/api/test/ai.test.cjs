@@ -326,7 +326,18 @@ function createAiTestEnv(options = {}) {
 
   const fakeAiConfig = new AiConfigService({
     get: () =>
-      options.aiConfigured === false
+      options.aiOverride
+        ? {
+            timeoutMs: 45000,
+            priceInputPer1m: 0,
+            priceOutputPer1m: 0,
+            maxContextFiles: 24,
+            maxContextBytes: 96000,
+            sandboxEnabled: true,
+            sandboxDockerImage: "node:24-alpine",
+            ...options.aiOverride,
+          }
+        : options.aiConfigured === false
         ? {
             provider: undefined,
             model: undefined,
@@ -714,4 +725,95 @@ test("Environment validates NVIDIA OpenAI-compatible AI_PROVIDER normalization w
       }),
     /AI_PROVIDER must be openai, anthropic, openai-compatible, or nvidia/,
   );
+});
+
+test("Retrying failed execution updates run provider/model to NVIDIA NIM while keeping approved plan and historical OpenAI telemetry", async () => {
+  const env = createAiTestEnv({
+    aiConfigured: true,
+    aiOverride: {
+      provider: "openai-compatible",
+      model: "nvidia/nemotron-3.5-lightning-30b-a3b",
+      apiKey: "nvapi-retry-test-key",
+      apiBaseUrl: "https://integrate.api.nvidia.com/v1",
+    },
+  });
+  const ctx = await env.authz.requireProjectAccess("u_pm", "org1", "proj1", "ai");
+  const task = env.state.tasks.get("task1");
+
+  // Seed previously FAILED execution run created earlier under OpenAI
+  env.state.agentRuns.set("run_old", {
+    id: "run_old",
+    organizationId: "org1",
+    projectId: "proj1",
+    taskId: "task1",
+    projectRepositoryId: "repo1",
+    triggeredById: "u_pm",
+    status: "FAILED",
+    requestedPhase: "EXECUTE",
+    currentStage: "FAILED",
+    repoFullName: "acme/core-api",
+    baseBranch: "release",
+    baseCommitSha: "abc1234567890",
+    taskSnapshotTitle: task.title,
+    taskSnapshotHash: require("../dist/ai/ai-runs.service").computeTaskSnapshotHash({
+      title: task.title,
+      description: task.description,
+      status: task.status,
+      priority: task.priority,
+      labels: task.labels,
+    }),
+    provider: "openai",
+    model: "gpt-4o-mini",
+    attemptCount: 5,
+    errorCode: "PatchValidationError",
+    errorMessage: "Hunk line count mismatch",
+    activePlanId: "plan_1",
+    activeProposalId: null,
+    workerId: null,
+    leaseExpiresAt: null,
+    cancelRequestedAt: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+  env.state.agentPlans.set("plan_1", {
+    id: "plan_1",
+    runId: "run_old",
+    version: 1,
+    status: "APPROVED",
+    summary: "Fix add function",
+    steps: [],
+    targetFiles: ["calculator.js"],
+    risks: [],
+    suggestedChecks: ["node --test"],
+    contextSummary: { repoFullName: "acme/core-api", baseBranch: "release", baseCommitSha: "abc1234", indexedFileCount: 1, selectedFiles: [] },
+    createdAt: new Date(),
+  });
+  env.state.agentUsageRecords.push({
+    id: "usage_old_openai",
+    runId: "run_old",
+    stageRole: "IMPLEMENTER",
+    provider: "openai",
+    model: "gpt-4o-mini",
+    usageAvailable: true,
+    inputTokens: 100,
+    outputTokens: 50,
+    totalTokens: 150,
+    costAvailable: true,
+    estimatedCostUsd: "0.000100",
+    latencyMs: 500,
+    createdAt: new Date(),
+  });
+
+  const retried = await env.aiRunsService.retryRun("u_pm", "org1", "proj1", "run_old", ctx.projectContext);
+  assert.equal(retried.status, "RUNNING");
+  assert.equal(retried.requestedPhase, "EXECUTE");
+  assert.equal(retried.provider, "openai-compatible");
+  assert.equal(retried.model, "nvidia/nemotron-3.5-lightning-30b-a3b");
+  assert.equal(retried.attemptCount, 0);
+  assert.equal(retried.errorCode, null);
+  assert.equal(retried.activePlan.status, "APPROVED");
+  assert.equal(retried.usageRecords[0].provider, "openai");
+
+  const cap = await env.aiRunsService.getCapabilityStatus("org1", "proj1", ctx.projectContext, "task1");
+  assert.equal(cap.providerLabel, "NVIDIA NIM");
 });

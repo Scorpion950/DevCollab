@@ -5,10 +5,12 @@ import {
   Bot,
   Bug,
   CheckCircle2,
-  CircleAlert,
+  ChevronDown,
+  ChevronRight,
   FileCode2,
   FlaskConical,
   GitCompare,
+  Paperclip,
   Plus,
   RefreshCw,
   Send,
@@ -30,6 +32,9 @@ import type {
   WorkspaceTreeEntryDto,
 } from "@devcollab/shared";
 import { Button } from "@/components/ui/button";
+import { formatAiProviderLabel } from "@/lib/ai-provider";
+import { MarkdownRenderer } from "../../ui/markdown-renderer";
+import { StatusBanner } from "../../ui/status-banner";
 import type { EditorSelectionRange } from "./monaco-code-editor";
 
 function proposalToChangedFiles(proposal: AiAssistantProposalDto): PullRequestChangedFileDto[] {
@@ -95,14 +100,23 @@ export function IdeAiAssistantPanel({
   const [streamContext, setStreamContext] = useState<AiAssistantAttachedContextDto | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [applyingMsgId, setApplyingMsgId] = useState<string | null>(null);
+  const [contextOpen, setContextOpen] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
   const lastSeqHandledRef = useRef<number>(0);
   const activeConvIdRef = useRef<string | null>(null);
+  const messagesScrollRef = useRef<HTMLDivElement | null>(null);
+  const nearBottomRef = useRef<boolean>(true);
 
   useEffect(() => {
     activeConvIdRef.current = activeConv?.id ?? null;
   }, [activeConv?.id]);
+
+  useEffect(() => {
+    const el = messagesScrollRef.current;
+    if (!el || !nearBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [activeConv?.id, activeConv?.messages.length, streamDraft, streaming]);
 
   const loadStatusAndList = useCallback(async () => {
     const [statusRes, listRes] = await Promise.all([
@@ -401,188 +415,225 @@ export function IdeAiAssistantPanel({
   };
 
   const fileChoices = treeEntries.filter((e) => e.type === "file").slice(0, 80);
+  const attachedCount = (activeFilePath ? 1 : 0) + attachedPaths.length + (includeLocalDiff ? 1 : 0);
 
   return (
-    <section className="app-card form-stack" style={{ gap: ".65rem" }} aria-label="IDE AI Assistant">
-      <div className="app-card-header">
-        <h2 className="inline-actions" style={{ fontSize: ".94rem" }}>
-          <Bot size={15} /> Repository AI Assistant
-        </h2>
-        <div className="inline-actions" style={{ gap: ".3rem" }}>
-          <Button type="button" size="compact" variant="secondary" onClick={() => void handleNewChat()}>
-            <Plus size={12} /> New
-          </Button>
-          {activeConv && (
-            <button
-              type="button"
-              className="icon-action-btn"
-              title="Delete chat"
-              aria-label="Delete conversation"
-              onClick={() => void handleDeleteConversation(activeConv.id)}
-            >
-              <Trash2 size={13} />
-            </button>
-          )}
+    <section className="ai-assistant-shell" aria-label="IDE AI Assistant">
+      <div className="ai-assistant-top">
+        <div className="app-card-header" style={{ marginBottom: 0 }}>
+          <h2 className="inline-actions" style={{ fontSize: ".92rem" }}>
+            <Bot size={15} /> AI Assistant
+          </h2>
+          <div className="inline-actions" style={{ gap: ".3rem" }}>
+            <Button type="button" size="compact" variant="secondary" onClick={() => void handleNewChat()}>
+              <Plus size={12} /> New
+            </Button>
+            {activeConv && (
+              <button
+                type="button"
+                className="icon-action-btn"
+                title="Delete chat"
+                aria-label="Delete conversation"
+                onClick={() => void handleDeleteConversation(activeConv.id)}
+              >
+                <Trash2 size={13} />
+              </button>
+            )}
+          </div>
         </div>
-      </div>
 
-      {status && !status.configured && (
-        <div className="banner banner-warn" style={{ fontSize: ".77rem" }}>
-          <CircleAlert size={14} />
-          <span>{status.reason}</span>
-        </div>
-      )}
-
-      {status?.configured && (
-        <div className="inline-actions" style={{ justifyContent: "space-between", fontSize: ".72rem" }}>
-          <span className="badge badge-accent">
-            {status.provider} · {status.model}
-          </span>
-          <span className="field-hint">
-            {status.usageAvailable === false
-              ? "Usage unavailable"
-              : `${(status.totalInputTokens + status.totalOutputTokens).toLocaleString()} tok`}{" "}
-            ·{" "}
-            {status.costAvailable === false
-              ? "Cost unavailable"
-              : `${status.currency && status.currency !== "USD" ? `${status.currency} ` : "$"}${status.estimatedCostUsd}`}
-          </span>
-        </div>
-      )}
-
-      {conversations.length > 0 && (
-        <select
-          aria-label="Select AI assistant conversation"
-          className="field-select"
-          style={{ fontSize: ".78rem" }}
-          value={activeConv?.id ?? ""}
-          onChange={(e) => void handleSelectConversation(e.target.value)}
-        >
-          <option value="">New private conversation…</option>
-          {conversations.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.title} ({c.messageCount})
-            </option>
-          ))}
-        </select>
-      )}
-
-      {/* CONTEXT CHIPS */}
-      <div className="ai-context-chips">
-        {activeFilePath && (
-          <span className="label-chip">
-            <FileCode2 size={11} /> {activeFilePath}
-          </span>
+        {status && !status.configured && (
+          <StatusBanner variant="warning" message={status.reason || "AI provider is not configured."} />
         )}
-        {selection && (
-          <span className="badge badge-progress">
-            Lines {selection.startLine}–{selection.endLine}
-          </span>
+
+        {status?.configured && (
+          <div className="ai-assistant-meta-row">
+            <span className="badge badge-accent" title={status.model ?? undefined}>
+              {formatAiProviderLabel(status.provider, status.model)}
+              {status.model ? ` · ${status.model}` : ""}
+            </span>
+            <span className="field-hint">
+              {status.usageAvailable === false
+                ? "Usage n/a"
+                : `${(status.totalInputTokens + status.totalOutputTokens).toLocaleString()} tok`}{" "}
+              ·{" "}
+              {status.costAvailable === false
+                ? "Cost n/a"
+                : `${status.currency && status.currency !== "USD" ? `${status.currency} ` : "$"}${status.estimatedCostUsd}`}
+            </span>
+          </div>
         )}
-        <label className="label-chip" style={{ cursor: "pointer" }}>
-          <input
-            type="checkbox"
-            checked={includeLocalDiff}
-            onChange={(e) => setIncludeLocalDiff(e.target.checked)}
-          />{" "}
-          Git diff
-        </label>
-        {fileChoices.length > 0 && (
+
+        {conversations.length > 0 && (
           <select
-            aria-label="Attach extra repository file to AI context"
-            className="field-select"
-            style={{ fontSize: ".72rem", padding: ".15rem .35rem", maxWidth: "145px" }}
-            value=""
-            onChange={(e) => {
-              const val = e.target.value;
-              if (val && !attachedPaths.includes(val)) {
-                setAttachedPaths((prev) => [...prev.slice(-4), val]);
-              }
-            }}
+            aria-label="Select AI assistant conversation"
+            className="field-select ai-assistant-conv-select"
+            value={activeConv?.id ?? ""}
+            onChange={(e) => void handleSelectConversation(e.target.value)}
           >
-            <option value="">+ Attach file…</option>
-            {fileChoices.map((f) => (
-              <option key={f.path} value={f.path}>
-                {f.path}
+            <option value="">New private conversation…</option>
+            {conversations.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.title} ({c.messageCount})
               </option>
             ))}
           </select>
         )}
-        {attachedPaths.map((p) => (
+
+        {/* COLLAPSIBLE CONTEXT DRAWER + QUICK ACTIONS */}
+        <div className="ai-assistant-controls-bar">
           <button
-            key={p}
             type="button"
-            className="badge"
-            title="Remove attached file"
-            onClick={() => setAttachedPaths((prev) => prev.filter((item) => item !== p))}
+            className="ai-context-toggle"
+            aria-expanded={contextOpen}
+            onClick={() => setContextOpen((v) => !v)}
           >
-            {p} ×
+            {contextOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            <Paperclip size={12} />
+            <span>Context ({attachedCount})</span>
+            {activeFilePath && <code className="truncate-text">{activeFilePath}</code>}
           </button>
-        ))}
-      </div>
-
-      {/* INLINE QUICK ACTIONS */}
-      <div className="inline-actions" style={{ gap: ".3rem", flexWrap: "wrap" }}>
-        <Button
-          type="button"
-          size="compact"
-          variant="secondary"
-          disabled={streaming || !activeFilePath || !status?.configured}
-          onClick={() => void runAssistantStream("EXPLAIN")}
-        >
-          <Sparkles size={11} /> Explain
-        </Button>
-        <Button
-          type="button"
-          size="compact"
-          variant="secondary"
-          disabled={streaming || !activeFilePath || !status?.configured}
-          onClick={() => void runAssistantStream("IMPROVE")}
-        >
-          <Wand2 size={11} /> Improve
-        </Button>
-        <Button
-          type="button"
-          size="compact"
-          variant="secondary"
-          disabled={streaming || !activeFilePath || !status?.configured}
-          onClick={() => void runAssistantStream("FIND_BUGS")}
-        >
-          <Bug size={11} /> Find Bugs
-        </Button>
-        <Button
-          type="button"
-          size="compact"
-          variant="secondary"
-          disabled={streaming || !activeFilePath || !status?.configured}
-          onClick={() => void runAssistantStream("GENERATE_TESTS")}
-        >
-          <FlaskConical size={11} /> Gen Tests
-        </Button>
-      </div>
-
-      {errorMsg && (
-        <div className="banner banner-error" style={{ fontSize: ".78rem" }} role="alert">
-          <CircleAlert size={14} />
-          <span>{errorMsg}</span>
         </div>
-      )}
+
+        {contextOpen && (
+          <div className="ai-context-chips">
+            {activeFilePath && (
+              <span className="label-chip">
+                <FileCode2 size={11} /> {activeFilePath}
+              </span>
+            )}
+            {selection && (
+              <span className="badge badge-progress">
+                Lines {selection.startLine}–{selection.endLine}
+              </span>
+            )}
+            <label className="label-chip" style={{ cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={includeLocalDiff}
+                onChange={(e) => setIncludeLocalDiff(e.target.checked)}
+              />{" "}
+              Include Git diff
+            </label>
+            {fileChoices.length > 0 && (
+              <select
+                aria-label="Attach extra repository file to AI context"
+                className="field-select ai-context-attach-select"
+                value=""
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val && !attachedPaths.includes(val)) {
+                    setAttachedPaths((prev) => [...prev.slice(-4), val]);
+                  }
+                }}
+              >
+                <option value="">+ Attach file…</option>
+                {fileChoices.map((f) => (
+                  <option key={f.path} value={f.path}>
+                    {f.path}
+                  </option>
+                ))}
+              </select>
+            )}
+            {attachedPaths.map((p) => (
+              <button
+                key={p}
+                type="button"
+                className="badge"
+                title="Remove attached file"
+                onClick={() => setAttachedPaths((prev) => prev.filter((item) => item !== p))}
+              >
+                {p} ×
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* INLINE QUICK ACTIONS */}
+        <div className="ai-quick-actions">
+          <Button
+            type="button"
+            size="compact"
+            variant="secondary"
+            disabled={streaming || !activeFilePath || !status?.configured}
+            onClick={() => void runAssistantStream("EXPLAIN")}
+          >
+            <Sparkles size={11} /> Explain
+          </Button>
+          <Button
+            type="button"
+            size="compact"
+            variant="secondary"
+            disabled={streaming || !activeFilePath || !status?.configured}
+            onClick={() => void runAssistantStream("IMPROVE")}
+          >
+            <Wand2 size={11} /> Improve
+          </Button>
+          <Button
+            type="button"
+            size="compact"
+            variant="secondary"
+            disabled={streaming || !activeFilePath || !status?.configured}
+            onClick={() => void runAssistantStream("FIND_BUGS")}
+          >
+            <Bug size={11} /> Bugs
+          </Button>
+          <Button
+            type="button"
+            size="compact"
+            variant="secondary"
+            disabled={streaming || !activeFilePath || !status?.configured}
+            onClick={() => void runAssistantStream("GENERATE_TESTS")}
+          >
+            <FlaskConical size={11} /> Tests
+          </Button>
+        </div>
+
+        {errorMsg && (
+          <StatusBanner
+            variant="error"
+            message={errorMsg}
+            onDismiss={() => setErrorMsg(null)}
+            action={
+              !streaming ? (
+                <Button
+                  type="button"
+                  size="compact"
+                  variant="secondary"
+                  onClick={() => void runAssistantStream("CHAT", promptInput)}
+                >
+                  <RefreshCw size={12} /> Retry
+                </Button>
+              ) : undefined
+            }
+          />
+        )}
+      </div>
 
       {/* MESSAGE STREAM / HISTORY */}
-      <div className="ai-assistant-messages">
+      <div
+        ref={messagesScrollRef}
+        className="ai-assistant-messages"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+        }}
+      >
         {(!activeConv || activeConv.messages.length === 0) && !streamDraft && (
-          <p className="field-hint" style={{ fontSize: ".78rem", margin: 0 }}>
-            Ask about open files, trace bugs, or right-click a selection in Monaco for inline actions.
-            Suggested code edits are previewed as diffs before applying.
-          </p>
+          <div className="ai-assistant-empty">
+            <p className="field-hint" style={{ margin: 0 }}>
+              Ask about open files, trace bugs, or select code in Monaco for inline actions.
+              Suggested code edits preview safely as diffs before applying.
+            </p>
+          </div>
         )}
 
         {activeConv?.messages.map((msg) => (
           <div key={msg.id} className={`ai-msg-card is-${msg.role.toLowerCase()}`}>
-            <div className="inline-actions" style={{ justifyContent: "space-between", fontSize: ".7rem" }}>
+            <div className="ai-msg-header">
               <strong>{msg.role === "USER" ? "You" : "AI Assistant"}</strong>
               <span className="field-hint">
-                {msg.actionKind !== "CHAT" ? `${msg.actionKind.toLowerCase()} · ` : ""}
+                {msg.actionKind !== "CHAT" ? `${msg.actionKind.toLowerCase().replace(/_/g, " ")} · ` : ""}
                 {msg.status === "CANCELLED"
                   ? "Cancelled"
                   : msg.status === "FAILED"
@@ -594,7 +645,7 @@ export function IdeAiAssistantPanel({
             </div>
 
             {msg.attachedContext && msg.role === "ASSISTANT" && (
-              <div className="field-hint" style={{ fontSize: ".7rem", margin: ".2rem 0" }}>
+              <div className="ai-msg-context">
                 Context: {msg.attachedContext.includedFiles.map((f) => f.path).join(", ") || "project"}
                 {msg.attachedContext.excludedSensitiveCount > 0
                   ? ` (${msg.attachedContext.excludedSensitiveCount} sensitive excluded)`
@@ -602,7 +653,16 @@ export function IdeAiAssistantPanel({
               </div>
             )}
 
-            <div className="ai-msg-body">{msg.content || msg.errorMessage}</div>
+            <div className="ai-msg-body">
+              {msg.role === "USER" ? (
+                <div className="ai-user-plain">{msg.content || msg.errorMessage}</div>
+              ) : (
+                <MarkdownRenderer
+                  content={msg.content || msg.errorMessage || ""}
+                  onOpenFileRef={(filePath, line) => onOpenCitation(filePath, line ?? null)}
+                />
+              )}
+            </div>
 
             {msg.citations.length > 0 && (
               <div className="ai-citations-row">
@@ -669,23 +729,28 @@ export function IdeAiAssistantPanel({
 
         {streaming && (
           <div className="ai-msg-card is-assistant">
-            <div className="inline-actions" style={{ justifyContent: "space-between", fontSize: ".7rem" }}>
-              <strong>AI Assistant (streaming…)</strong>
+            <div className="ai-msg-header">
+              <strong>AI Assistant · streaming</strong>
               {streamContext && (
                 <span className="field-hint">
-                  {streamContext.includedFiles.length} file(s) attached
+                  {streamContext.includedFiles.length} file(s)
                 </span>
               )}
             </div>
-            <div className="ai-msg-body">{streamDraft || "Thinking…"}</div>
+            <div className="ai-msg-body">
+              <MarkdownRenderer
+                content={streamDraft || "Thinking…"}
+                onOpenFileRef={(filePath, line) => onOpenCitation(filePath, line ?? null)}
+              />
+            </div>
           </div>
         )}
       </div>
 
       {/* PROMPT COMPOSER */}
-      <div className="form-stack" style={{ gap: ".35rem" }}>
+      <div className="ai-assistant-composer">
         <textarea
-          className="field-input"
+          className="field-input ai-composer-textarea"
           rows={2}
           placeholder="Ask about selected code, tests, or bugs (Enter sends, Shift+Enter newline)…"
           value={promptInput}
@@ -694,9 +759,9 @@ export function IdeAiAssistantPanel({
           maxLength={8000}
           disabled={!status?.configured || !status.canRunAi}
         />
-        <div className="inline-actions" style={{ justifyContent: "space-between" }}>
-          <span className="field-hint" style={{ fontSize: ".72rem" }}>
-            {selection ? `Using lines ${selection.startLine}–${selection.endLine}` : activeFilePath || "Repo context"}
+        <div className="ai-composer-footer">
+          <span className="field-hint truncate-text" style={{ fontSize: ".72rem" }}>
+            {selection ? `Lines ${selection.startLine}–${selection.endLine}` : activeFilePath || "Repository scope"}
           </span>
           <div className="inline-actions" style={{ gap: ".35rem" }}>
             {streaming ? (
@@ -709,26 +774,14 @@ export function IdeAiAssistantPanel({
                 <Square size={12} /> Stop
               </Button>
             ) : (
-              <>
-                {errorMsg && (
-                  <Button
-                    type="button"
-                    size="compact"
-                    variant="secondary"
-                    onClick={() => void runAssistantStream("CHAT", promptInput)}
-                  >
-                    <RefreshCw size={12} /> Retry
-                  </Button>
-                )}
-                <Button
-                  type="button"
-                  size="compact"
-                  disabled={!status?.configured || !status.canRunAi || !promptInput.trim()}
-                  onClick={() => void runAssistantStream("CHAT")}
-                >
-                  <Send size={12} /> Ask
-                </Button>
-              </>
+              <Button
+                type="button"
+                size="compact"
+                disabled={!status?.configured || !status.canRunAi || !promptInput.trim()}
+                onClick={() => void runAssistantStream("CHAT")}
+              >
+                <Send size={12} /> Ask
+              </Button>
             )}
           </div>
         </div>

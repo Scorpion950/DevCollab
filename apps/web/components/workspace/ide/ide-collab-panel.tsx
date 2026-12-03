@@ -5,7 +5,6 @@ import {
   LogOut,
   MessageSquare,
   Send,
-  ShieldAlert,
   UserPlus,
   Users,
   XCircle,
@@ -16,6 +15,7 @@ import type {
   CollabSessionSummaryDto,
 } from "@devcollab/shared";
 import { Button } from "@/components/ui/button";
+import { StatusBanner } from "../../ui/status-banner";
 import type { RemoteCollabPeer } from "./collab-client";
 import { formatDateTime } from "../task-badges";
 
@@ -142,16 +142,15 @@ export function IdeCollabPanel({
         </div>
 
         {connectionMessage && (
-          <div
-            className={`banner ${
-              connectionState === "PERMISSION_REVOKED" || connectionState === "SESSION_CLOSED"
-                ? "banner-error"
-                : "banner-neutral"
-            }`}
-            style={{ fontSize: ".78rem", marginBottom: ".55rem" }}
-          >
-            <ShieldAlert size={14} />
-            <span>{connectionMessage}</span>
+          <div style={{ marginBottom: ".55rem" }}>
+            <StatusBanner
+              variant={
+                connectionState === "PERMISSION_REVOKED" || connectionState === "SESSION_CLOSED"
+                  ? "error"
+                  : "info"
+              }
+              message={connectionMessage}
+            />
           </div>
         )}
 
@@ -253,8 +252,7 @@ export function IdeCollabPanel({
 
             {isOwner && activeSession.status === "ACTIVE" && (
               <form
-                className="inline-actions"
-                style={{ gap: ".35rem", flexWrap: "wrap" }}
+                className="collab-invite-form"
                 onSubmit={(e) => {
                   e.preventDefault();
                   if (!inviteUserId) return;
@@ -263,8 +261,7 @@ export function IdeCollabPanel({
               >
                 <select
                   aria-label="Select project teammate to invite"
-                  className="field-select"
-                  style={{ flex: "1 1 130px", minWidth: 0 }}
+                  className="field-select collab-invite-user"
                   value={inviteUserId}
                   onChange={(e) => setInviteUserId(e.target.value)}
                 >
@@ -282,21 +279,22 @@ export function IdeCollabPanel({
                       </option>
                     ))}
                 </select>
-                <select
-                  aria-label="Invitee collaboration role"
-                  className="field-select"
-                  style={{ width: "86px" }}
-                  value={inviteRole}
-                  onChange={(e) =>
-                    setInviteRole(e.target.value === "VIEWER" ? "VIEWER" : "EDITOR")
-                  }
-                >
-                  <option value="EDITOR">Editor</option>
-                  <option value="VIEWER">Viewer</option>
-                </select>
-                <Button type="submit" size="compact" disabled={busy || !inviteUserId}>
-                  <UserPlus size={12} /> Invite
-                </Button>
+                <div className="collab-invite-role-row">
+                  <select
+                    aria-label="Invitee collaboration role"
+                    className="field-select collab-role-select"
+                    value={inviteRole}
+                    onChange={(e) =>
+                      setInviteRole(e.target.value === "VIEWER" ? "VIEWER" : "EDITOR")
+                    }
+                  >
+                    <option value="EDITOR">Editor</option>
+                    <option value="VIEWER">Viewer</option>
+                  </select>
+                  <Button type="submit" size="compact" disabled={busy || !inviteUserId}>
+                    <UserPlus size={12} /> Invite
+                  </Button>
+                </div>
               </form>
             )}
 

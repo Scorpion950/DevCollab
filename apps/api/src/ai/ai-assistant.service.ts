@@ -25,6 +25,7 @@ import {
   computeUsageCostFromPricing,
   extractAssistantCitations,
   extractAssistantPatchProposal,
+  formatAiProviderLabel,
   isSensitiveOrBlockedPath,
   normalizeRepoRelativePath,
   scrubSecrets,
@@ -174,17 +175,22 @@ export class AiAssistantService {
       }
     }
 
+    const providerLabel = configured
+      ? formatAiProviderLabel(cfg.provider, cfg.model, cfg.apiBaseUrl)
+      : null;
+
     const reason = !configured
       ? "AI provider is not configured on this server (set AI_PROVIDER, AI_MODEL, and AI_API_KEY)."
       : !projectContext.canRunAi
         ? "Your current project role does not have permission to invoke AI coding assistance."
         : projectContext.project.status !== "ACTIVE"
           ? "AI coding assistance is disabled for archived projects."
-          : `Ready (${cfg.provider} · ${cfg.model})`;
+          : `Ready (${providerLabel ?? cfg.provider} · ${cfg.model})`;
 
     return {
       configured,
       provider: configured ? (cfg.provider ?? null) : null,
+      providerLabel,
       model: configured ? (cfg.model ?? null) : null,
       canRunAi,
       reason,

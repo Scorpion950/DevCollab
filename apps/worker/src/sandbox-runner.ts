@@ -159,7 +159,7 @@ export class SandboxRunner {
         stderrExcerpt: null,
         sandboxed: false,
         explanation:
-          "Sandbox execution is disabled (SANDBOX_ENABLED=false); untrusted code never executes on the host.",
+          "Isolated execution is not configured for this environment; untrusted code never runs directly on the host.",
       };
     }
 

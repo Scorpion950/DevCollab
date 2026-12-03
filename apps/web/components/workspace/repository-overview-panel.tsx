@@ -3,8 +3,6 @@
 import { useState } from "react";
 import Link from "next/link";
 import {
-  AlertTriangle,
-  CheckCircle2,
   ExternalLink,
   FolderGit2,
   GitBranch,
@@ -19,6 +17,7 @@ import type {
   ProjectRepositoryOverviewDto,
 } from "@devcollab/shared";
 import { Button } from "@/components/ui/button";
+import { StatusBanner } from "../ui/status-banner";
 import { ConfirmDialog } from "./confirm-dialog";
 import {
   PullRequestStateBadge,
@@ -52,6 +51,15 @@ export function RepositoryOverviewPanel({
   const [syncing, setSyncing] = useState(false);
   const [disconnectOpen, setDisconnectOpen] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [branchEditorOpen, setBranchEditorOpen] = useState(false);
+  const [branchChoices, setBranchChoices] = useState<
+    Array<{ name: string; isDefault: boolean; protected: boolean }>
+  >([]);
+  const [branchInput, setBranchInput] = useState(
+    initialOverview.repository?.baseBranch ?? initialOverview.repository?.defaultBranch ?? "",
+  );
+  const [loadingBranches, setLoadingBranches] = useState(false);
+  const [savingBranch, setSavingBranch] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(
     setupNotice === "pending" ? "Installation is awaiting GitHub organization approval. You can continue without a repository and authorize again after approval." : setupNotice === "cancelled"
@@ -69,6 +77,57 @@ export function RepositoryOverviewPanel({
     const json = await res.json().catch(() => null);
     if (res.ok && json) {
       setOverview(json as ProjectRepositoryOverviewDto);
+    }
+  }
+
+  async function openBranchEditor() {
+    const current = overview.repository?.baseBranch ?? overview.repository?.defaultBranch ?? "";
+    setBranchInput(current);
+    setBranchEditorOpen(true);
+    setError(null);
+    setLoadingBranches(true);
+    try {
+      const res = await fetch(
+        `/api/workspace/projects/${encodeURIComponent(project.id)}/github/repository/branches`,
+        { cache: "no-store" },
+      );
+      const json = await res.json().catch(() => null);
+      if (res.ok && Array.isArray(json?.branches)) {
+        setBranchChoices(json.branches);
+      }
+    } finally {
+      setLoadingBranches(false);
+    }
+  }
+
+  async function handleSaveBranch(event: React.FormEvent) {
+    event.preventDefault();
+    const targetBranch = branchInput.trim();
+    if (!targetBranch) return;
+    setSavingBranch(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(
+        `/api/workspace/projects/${encodeURIComponent(project.id)}/github/repository/branch`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ baseBranch: targetBranch }),
+        },
+      );
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        setError(json?.message || "Could not update selected branch.");
+        return;
+      }
+      await refreshOverview();
+      setBranchEditorOpen(false);
+      setNotice(`Project default branch updated to "${targetBranch}".`);
+    } catch {
+      setError("Network error while updating selected branch.");
+    } finally {
+      setSavingBranch(false);
     }
   }
 
@@ -222,14 +281,18 @@ export function RepositoryOverviewPanel({
       </header>
 
       {error && (
-        <p className="banner banner-error" role="alert">
-          <AlertTriangle size={16} /> {error}
-        </p>
+        <StatusBanner
+          variant="error"
+          message={error}
+          onDismiss={() => setError(null)}
+        />
       )}
       {notice && (
-        <p className="banner banner-success" role="status">
-          <CheckCircle2 size={16} /> {notice}
-        </p>
+        <StatusBanner
+          variant="success"
+          message={notice}
+          onDismiss={() => setNotice(null)}
+        />
       )}
 
       {!appStatus.configured && (
@@ -257,7 +320,9 @@ export function RepositoryOverviewPanel({
         </section>
       )}
 
-      {overview.authorizationError && <p className="banner banner-error" role="alert">{overview.authorizationError}</p>}
+      {overview.authorizationError && (
+        <StatusBanner variant="error" message={overview.authorizationError} />
+      )}
       {!repo ? (
         <section className="app-card" aria-labelledby="connect-repo-heading">
           <div className="app-card-header">
@@ -350,11 +415,13 @@ export function RepositoryOverviewPanel({
       ) : (
         <>
           {repo.status !== "CONNECTED" && (
-            <p className="banner banner-error" role="alert">
-              <AlertTriangle size={16} />{" "}
-              {repo.lastSyncError ||
-                "GitHub App access to this repository was revoked or suspended. Re-install on GitHub or disconnect this repository."}
-            </p>
+            <StatusBanner
+              variant="error"
+              message={
+                repo.lastSyncError ||
+                "GitHub App access to this repository was revoked or suspended. Re-install on GitHub or disconnect this repository."
+              }
+            />
           )}
 
           <dl className="stat-grid" aria-label="Repository overview stats">
@@ -434,6 +501,24 @@ export function RepositoryOverviewPanel({
                   <dd>{repo.owner}</dd>
                 </div>
                 <div>
+                  <dt>Selected project branch</dt>
+                  <dd>
+                    <span className="inline-actions" style={{ gap: ".45rem", flexWrap: "wrap" }}>
+                      <code>{repo.baseBranch ?? repo.defaultBranch}</code>
+                      {overview.canManageRepository && !branchEditorOpen && project.status === "ACTIVE" && (
+                        <button
+                          type="button"
+                          className="text-action-link"
+                          style={{ fontSize: ".8rem" }}
+                          onClick={() => void openBranchEditor()}
+                        >
+                          Change branch
+                        </button>
+                      )}
+                    </span>
+                  </dd>
+                </div>
+                <div>
                   <dt>Repository</dt>
                   <dd>{repo.name}</dd>
                 </div>
@@ -455,6 +540,61 @@ export function RepositoryOverviewPanel({
                   </dd>
                 </div>
               </dl>
+
+              {branchEditorOpen && overview.canManageRepository && (
+                <form
+                  onSubmit={handleSaveBranch}
+                  className="repo-branch-switcher"
+                  aria-label="Change selected repository branch"
+                >
+                  <label className="field-group" style={{ flex: "1 1 200px" }}>
+                    <span className="field-label-text">
+                      {loadingBranches ? "Loading branches…" : "Target project branch"}
+                    </span>
+                    {branchChoices.length > 0 ? (
+                      <select
+                        className="field-select mono-input"
+                        value={branchInput}
+                        onChange={(e) => setBranchInput(e.target.value)}
+                      >
+                        {branchChoices.map((b) => (
+                          <option key={b.name} value={b.name}>
+                            {b.name}
+                            {b.isDefault ? " (default)" : ""}
+                            {b.protected ? " · protected" : ""}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        className="field-input mono-input"
+                        value={branchInput}
+                        onChange={(e) => setBranchInput(e.target.value)}
+                        placeholder={repo.defaultBranch}
+                        required
+                      />
+                    )}
+                  </label>
+                  <div className="inline-actions" style={{ gap: ".4rem", alignSelf: "end" }}>
+                    <Button
+                      type="submit"
+                      size="compact"
+                      disabled={savingBranch || !branchInput.trim()}
+                    >
+                      {savingBranch ? "Saving…" : "Save branch"}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="compact"
+                      onClick={() => setBranchEditorOpen(false)}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                </form>
+              )}
 
               {repo.lastSyncError && (
                 <p className="field-hint" style={{ color: "var(--error)" }}>

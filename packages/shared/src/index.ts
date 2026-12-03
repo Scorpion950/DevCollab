@@ -888,6 +888,7 @@ export interface AgentCapabilityStatusDto {
   allowDeveloperAiRuns: boolean;
   aiConfigured: boolean;
   provider: string | null;
+  providerLabel?: string | null;
   model: string | null;
   repositoryConnected: boolean;
   repoFullName: string | null;
@@ -1300,6 +1301,7 @@ export interface AiConversationDetailDto extends AiConversationSummaryDto {
 export interface AiAssistantStatusDto {
   configured: boolean;
   provider: string | null;
+  providerLabel?: string | null;
   model: string | null;
   canRunAi: boolean;
   reason: string;

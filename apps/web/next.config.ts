@@ -10,6 +10,7 @@ const SECURITY_HEADERS = [
 const config: NextConfig = {
   devIndicators: false,
   poweredByHeader: false,
+  transpilePackages: ["@devcollab/shared"],
   async headers() {
     return [
       {
