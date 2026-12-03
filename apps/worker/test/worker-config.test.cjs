@@ -62,3 +62,34 @@ test("Locked @devcollab/database build script serializes concurrent invocations 
     assert.equal(r.code, 0, `Concurrent build failed: ${r.stderr}`);
   }
 });
+
+test("Dev launcher probeHealthyDevCollabWorker identifies healthy worker JSON and ignores unrelated servers", async () => {
+  const http = require("node:http");
+  const { probeHealthyDevCollabWorker } = await import("../../../scripts/dev.mjs");
+
+  const workerMock = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, workerId: "worker-test-1" }));
+  });
+  await new Promise((r) => workerMock.listen(0, "127.0.0.1", r));
+  const wPort = workerMock.address().port;
+
+  const otherMock = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end("not devcollab");
+  });
+  await new Promise((r) => otherMock.listen(0, "127.0.0.1", r));
+  const oPort = otherMock.address().port;
+
+  try {
+    const found = await probeHealthyDevCollabWorker("127.0.0.1", wPort);
+    assert.equal(found?.ok, true);
+    assert.equal(found?.workerId, "worker-test-1");
+
+    const foreign = await probeHealthyDevCollabWorker("127.0.0.1", oPort);
+    assert.equal(foreign, null);
+  } finally {
+    workerMock.close();
+    otherMock.close();
+  }
+});

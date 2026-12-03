@@ -111,27 +111,6 @@ function runNodeScriptSync(cwd, args, label) {
   }
 }
 
-function runPnpmStep(args) {
-  return new Promise((resolve, reject) => {
-    const child = IS_WIN
-      ? spawn("cmd.exe", ["/d", "/s", "/c", "pnpm", ...args], {
-          cwd: ROOT_DIR,
-          stdio: "inherit",
-          windowsHide: true,
-        })
-      : spawn("pnpm", args, {
-          cwd: ROOT_DIR,
-          stdio: "inherit",
-        });
-
-    child.once("error", reject);
-    child.once("exit", (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`pnpm ${args.join(" ")} exited with code ${code ?? "null"}`));
-    });
-  });
-}
-
 function attachPrefixedOutput(stream, label, writeFn) {
   if (!stream) return;
   let buffer = "";
@@ -210,24 +189,63 @@ function resolveServiceLaunchSpec(name) {
   };
 }
 
-async function main() {
-  const skipBuild = process.argv.includes("--skip-build");
-  const targets = resolveServiceTargets(ROOT_DIR);
+export async function probeHealthyDevCollabWorker(host = "127.0.0.1", port = 4100) {
+  try {
+    const res = await fetch(`http://${host}:${port}/health`, {
+      signal: AbortSignal.timeout(1200),
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (data && data.ok === true && typeof data.workerId === "string") {
+      return data;
+    }
+  } catch {
+    // ignore unreachable or non-JSON responses
+  }
+  return null;
+}
 
+async function inspectTargets(targets, { allowReuseWorker }) {
   const conflicts = [];
+  let externalWorker = null;
+
   for (const svc of targets) {
     const busy = await isPortInUse(svc.port, svc.host);
-    if (busy) conflicts.push(svc);
-  }
-  if (conflicts.length > 0) {
-    console.error("[dev] Cannot start DevCollab dev stack because required ports are already in use:");
-    for (const c of conflicts) {
-      console.error(`  - ${c.name} (${c.host}:${c.port})`);
+    if (!busy) continue;
+    if (svc.name === "worker" && allowReuseWorker) {
+      const workerHealth = await probeHealthyDevCollabWorker(svc.host, svc.port);
+      if (workerHealth) {
+        externalWorker = workerHealth;
+        continue;
+      }
     }
-    console.error(
-      "[dev] Stop any lingering Node dev processes holding those ports (e.g. avoid running duplicate `pnpm dev:worker`) and re-run `pnpm dev`.",
-    );
-    process.exit(1);
+    conflicts.push(svc);
+  }
+
+  return { conflicts, externalWorker };
+}
+
+function exitOnConflicts(conflicts) {
+  console.error("[dev] Cannot start DevCollab dev stack because required ports are already in use:");
+  for (const c of conflicts) {
+    console.error(`  - ${c.name} (${c.host}:${c.port})`);
+  }
+  console.error(
+    "[dev] Stop any lingering processes holding those ports (note `pnpm dev` already runs web, api, and worker together) and re-run `pnpm dev`.",
+  );
+  process.exit(1);
+}
+
+async function main() {
+  const skipBuild = process.argv.includes("--skip-build");
+  const strictPorts = process.argv.includes("--strict-ports");
+  const skipWorkerFlag = process.argv.includes("--no-worker");
+  const allowReuseWorker = !strictPorts;
+  const targets = resolveServiceTargets(ROOT_DIR);
+
+  const preflight = await inspectTargets(targets, { allowReuseWorker });
+  if (preflight.conflicts.length > 0) {
+    exitOnConflicts(preflight.conflicts);
   }
 
   if (!skipBuild) {
@@ -237,7 +255,9 @@ async function main() {
       ["scripts/build.mjs"],
       "@devcollab/database build",
     );
-    await runPnpmStep(["--filter", "@devcollab/ai-core", "build"]);
+    const aiCoreDir = path.join(ROOT_DIR, "packages", "ai-core");
+    const aiCoreTscBin = createRequire(path.join(aiCoreDir, "package.json")).resolve("typescript/bin/tsc");
+    runNodeScriptSync(aiCoreDir, [aiCoreTscBin], "@devcollab/ai-core tsc");
 
     // Prepare Monaco static assets & worker TypeScript build cleanly before spawning watchers.
     runNodeScriptSync(
@@ -248,6 +268,22 @@ async function main() {
     const workerDir = path.join(ROOT_DIR, "apps", "worker");
     const workerTscBin = createRequire(path.join(workerDir, "package.json")).resolve("typescript/bin/tsc");
     runNodeScriptSync(workerDir, [workerTscBin], "@devcollab/worker tsc");
+  }
+
+  // Re-check immediately before spawning in case an external terminal bound ports during compilation.
+  const launchCheck = await inspectTargets(targets, { allowReuseWorker });
+  if (launchCheck.conflicts.length > 0) {
+    exitOnConflicts(launchCheck.conflicts);
+  }
+
+  const reuseWorker = skipWorkerFlag ? { skipped: true } : launchCheck.externalWorker;
+  if (launchCheck.externalWorker && !skipWorkerFlag) {
+    const wTarget = targets.find((t) => t.name === "worker");
+    console.log(
+      `[dev] Active DevCollab worker detected on ${wTarget.host}:${wTarget.port} (${launchCheck.externalWorker.workerId}). Reusing existing worker instead of starting a duplicate.`,
+    );
+  } else if (skipWorkerFlag) {
+    console.log("[dev] Skipping local worker launch (--no-worker).");
   }
 
   const children = new Map();
@@ -276,6 +312,9 @@ async function main() {
   }
 
   for (const svc of targets) {
+    if (svc.name === "worker" && reuseWorker) {
+      continue;
+    }
     const spec = resolveServiceLaunchSpec(svc.name);
     console.log(`[dev] Launching ${svc.name} (expected on ${svc.host}:${svc.port})...`);
     const child = spawn(process.execPath, spec.args, {
@@ -286,15 +325,40 @@ async function main() {
     });
 
     children.set(svc.name, child);
-    attachPrefixedOutput(child.stdout, svc.name, (line) => process.stdout.write(line));
-    attachPrefixedOutput(child.stderr, svc.name, (line) => process.stderr.write(line));
+    let sawWorkerPortInUse = false;
+    attachPrefixedOutput(child.stdout, svc.name, (line) => {
+      if (svc.name === "worker" && line.includes("worker_port_in_use")) {
+        sawWorkerPortInUse = true;
+      }
+      process.stdout.write(line);
+    });
+    attachPrefixedOutput(child.stderr, svc.name, (line) => {
+      if (svc.name === "worker" && line.includes("worker_port_in_use")) {
+        sawWorkerPortInUse = true;
+      }
+      process.stderr.write(line);
+    });
 
     child.once("exit", (code, signal) => {
       children.delete(svc.name);
-      if (!shuttingDown) {
-        const detail = signal ? `signal ${signal}` : `code ${code ?? 0}`;
-        shutdownAll(`${svc.name} exited unexpectedly (${detail})`, code && code !== 0 ? code : 1);
+      if (shuttingDown) return;
+      if (svc.name === "worker" && allowReuseWorker && (sawWorkerPortInUse || code === 1)) {
+        void (async () => {
+          await new Promise((r) => setTimeout(r, 200));
+          const active = await probeHealthyDevCollabWorker(svc.host, svc.port);
+          if (active) {
+            console.log(
+              `[dev] Active DevCollab worker detected on ${svc.host}:${svc.port} (${active.workerId}); keeping Web and API running with existing worker.`,
+            );
+            return;
+          }
+          const detail = signal ? `signal ${signal}` : `code ${code ?? 0}`;
+          shutdownAll(`${svc.name} exited unexpectedly (${detail})`, code && code !== 0 ? code : 1);
+        })();
+        return;
       }
+      const detail = signal ? `signal ${signal}` : `code ${code ?? 0}`;
+      shutdownAll(`${svc.name} exited unexpectedly (${detail})`, code && code !== 0 ? code : 1);
     });
   }
 }
