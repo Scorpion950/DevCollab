@@ -17,7 +17,32 @@ async function main() {
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
 
-  const boundPort = await runtimeServer.listen();
+  let boundPort: number;
+  try {
+    boundPort = await runtimeServer.listen();
+  } catch (error) {
+    const code =
+      error && typeof error === "object" && "code" in error ? String(error.code) : undefined;
+    if (code === "EADDRINUSE") {
+      console.error(
+        JSON.stringify({
+          event: "worker_port_in_use",
+          workerHttpPort: config.workerHttpPort,
+          workerBindHost: config.workerBindHost,
+          message: `Port ${config.workerHttpPort} on ${config.workerBindHost} is already in use. Avoid launching duplicate worker processes.`,
+        }),
+      );
+    } else {
+      console.error(
+        JSON.stringify({
+          event: "worker_listen_failed",
+          message: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    }
+    await prisma.$disconnect().catch(() => {});
+    process.exit(1);
+  }
 
   console.log(
     JSON.stringify({

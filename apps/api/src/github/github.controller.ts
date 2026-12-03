@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Header,
   Headers,
@@ -178,6 +179,9 @@ export class ProjectGitHubController {
     @Body() body: { body?: unknown; filePath?: unknown; lineNumber?: unknown; lineSide?: unknown },
   ) {
     if (!request.userId || !request.projectContext) throw new UnauthorizedException();
+    if (request.projectContext.capabilities && !request.projectContext.capabilities.reviewCode) {
+      throw new ForbiddenException("Your project role does not permit pull request review comments.");
+    }
     const prNumber = requirePositiveIntParam(prNumberRaw, "pull request number");
     return this.github.createReviewComment(
       request.userId,
@@ -247,6 +251,9 @@ export class ProjectGitHubController {
     @Body() body: { resolved?: unknown },
   ) {
     if (!request.userId || !request.projectContext) throw new UnauthorizedException();
+    if (request.projectContext.capabilities && !request.projectContext.capabilities.reviewCode) {
+      throw new ForbiddenException("Your project role does not permit resolving review threads.");
+    }
     const prNumber = requirePositiveIntParam(prNumberRaw, "pull request number");
     const resolved = body?.resolved !== false;
     return this.github.setReviewCommentStatus(
@@ -270,7 +277,10 @@ export class ProjectGitHubController {
     @Param("prNumber") prNumberRaw: string,
     @Body() body: { decision?: unknown; summary?: unknown },
   ) {
-    if (!request.userId) throw new UnauthorizedException();
+    if (!request.userId || !request.projectContext) throw new UnauthorizedException();
+    if (request.projectContext.capabilities && !request.projectContext.capabilities.reviewCode) {
+      throw new ForbiddenException("Your project role does not permit submitting code reviews.");
+    }
     const prNumber = requirePositiveIntParam(prNumberRaw, "pull request number");
     return this.github.upsertInternalReview(request.userId, orgId, projectId, prNumber, body ?? {});
   }
@@ -285,13 +295,16 @@ export class ProjectGitHubController {
     @Param("prNumber") prNumberRaw: string,
     @Body() body: { taskId?: unknown },
   ) {
-    if (!request.userId) throw new UnauthorizedException();
+    if (!request.userId || !request.projectContext) throw new UnauthorizedException();
     const prNumber = requirePositiveIntParam(prNumberRaw, "pull request number");
     const taskId = requireRequiredId(body?.taskId, "Task ID");
-    return this.github.linkTaskAndPullRequest(request.userId, orgId, projectId, {
-      taskId,
-      prNumber,
-    });
+    return this.github.linkTaskAndPullRequest(
+      request.userId,
+      orgId,
+      projectId,
+      { taskId, prNumber },
+      request.projectContext,
+    );
   }
 
   @Delete("pull-requests/:prNumber/tasks/:taskId")
@@ -304,12 +317,15 @@ export class ProjectGitHubController {
     @Param("prNumber") prNumberRaw: string,
     @Param("taskId") taskId: string,
   ) {
-    if (!request.userId) throw new UnauthorizedException();
+    if (!request.userId || !request.projectContext) throw new UnauthorizedException();
     const prNumber = requirePositiveIntParam(prNumberRaw, "pull request number");
-    return this.github.unlinkTaskAndPullRequest(request.userId, orgId, projectId, {
-      taskId,
-      prNumber,
-    });
+    return this.github.unlinkTaskAndPullRequest(
+      request.userId,
+      orgId,
+      projectId,
+      { taskId, prNumber },
+      request.projectContext,
+    );
   }
 }
 

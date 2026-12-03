@@ -1,7 +1,12 @@
 import { ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from "@nestjs/common";
-import type { OrganizationRole, ProjectRole } from "@devcollab/shared";
+import type { OrganizationRole, ProjectCapabilities, ProjectRole } from "@devcollab/shared";
 import { DatabaseService } from "../database/database.service";
-import type { OrgContext, ProjectAccessMode, ProjectContext } from "./authorization.constants";
+import {
+  resolveEffectiveProjectAssignment,
+  type OrgContext,
+  type ProjectAccessMode,
+  type ProjectContext,
+} from "./authorization.constants";
 
 export function canInviteOrganizationRole(actorRole: OrganizationRole, targetRole: OrganizationRole): boolean {
   if (actorRole === "OWNER") return targetRole === "ADMIN" || targetRole === "MEMBER";
@@ -33,13 +38,28 @@ export function canAssignProjectRole(
   actorProjectRole: ProjectRole | null,
   targetProjectRole: ProjectRole,
   existingTargetProjectRole: ProjectRole | null,
+  targetCapabilities?: ProjectCapabilities,
+  existingTargetCapabilities?: ProjectCapabilities | null,
 ): boolean {
   if (actorOrgRole === "OWNER" || actorOrgRole === "ADMIN") {
     return true;
   }
+  const existingPrivileged =
+    existingTargetProjectRole === "PROJECT_MANAGER" ||
+    Boolean(existingTargetCapabilities?.manageSettings) ||
+    Boolean(existingTargetCapabilities?.manageTasks) ||
+    Boolean(existingTargetCapabilities?.assignTasks);
+  const targetPrivileged =
+    targetProjectRole === "PROJECT_MANAGER" ||
+    Boolean(targetCapabilities?.manageSettings) ||
+    Boolean(targetCapabilities?.manageTasks) ||
+    Boolean(targetCapabilities?.assignTasks) ||
+    Boolean(targetCapabilities?.initiateAiRuns);
+
   if (actorProjectRole === "PROJECT_MANAGER") {
-    // Project managers can manage developer assignments, not reassign or demote Project Managers.
-    return targetProjectRole === "DEVELOPER" && existingTargetProjectRole !== "PROJECT_MANAGER";
+    // Project managers can assign contributor/reviewer/designer/tester/viewer roles,
+    // while Owners & Admins exclusively grant PM/Lead/settings/task-admin authority.
+    return !targetPrivileged && !existingPrivileged;
   }
   return false;
 }
@@ -126,6 +146,7 @@ export class AuthorizationService {
           description: true,
           status: true,
           allowDeveloperAiRuns: true,
+          allowSelfAssignUnassigned: true,
           createdById: true,
           archivedAt: true,
           createdAt: true,
@@ -134,7 +155,14 @@ export class AuthorizationService {
       }),
       this.db.prisma.projectRoleAssignment.findUnique({
         where: { projectId_userId: { projectId, userId } },
-        select: { role: true, canRunAi: true },
+        select: {
+          role: true,
+          roleKey: true,
+          roleLabel: true,
+          roleDefinitionId: true,
+          capabilities: true,
+          canRunAi: true,
+        },
       }),
     ]);
 
@@ -142,24 +170,32 @@ export class AuthorizationService {
       throw new NotFoundException("Project not found in this organization.");
     }
 
-    const projectRole = assignment?.role ?? null;
-    const canManage =
-      orgContext.membership.role === "OWNER" ||
-      orgContext.membership.role === "ADMIN" ||
-      projectRole === "PROJECT_MANAGER";
+    const roleDefinition =
+      assignment?.roleDefinitionId && this.db.prisma.projectRoleDefinition
+        ? await this.db.prisma.projectRoleDefinition.findUnique({
+            where: { id: assignment.roleDefinitionId },
+            select: { id: true, name: true, baseRole: true, capabilities: true },
+          })
+        : null;
 
-    const canRunAi =
-      canManage ||
-      (projectRole === "DEVELOPER" &&
-        (project.allowDeveloperAiRuns || Boolean(assignment?.canRunAi)));
+    const resolved = resolveEffectiveProjectAssignment({
+      orgRole: orgContext.membership.role,
+      allowDeveloperAiRuns: project.allowDeveloperAiRuns,
+      assignment: assignment
+        ? {
+            ...assignment,
+            roleDefinition,
+          }
+        : null,
+    });
 
-    if (mode === "manage" && !canManage) {
+    if (mode === "manage" && !resolved.canManage) {
       throw new ForbiddenException(
         "Only organization owners, admins, or assigned project managers can access project management.",
       );
     }
 
-    if (mode === "ai" && !canRunAi) {
+    if (mode === "ai" && !resolved.canRunAi) {
       throw new ForbiddenException(
         "AI coding agents are restricted to owners, admins, project managers, or developers granted AI access on this project.",
       );
@@ -169,9 +205,13 @@ export class AuthorizationService {
       orgContext,
       projectContext: {
         project,
-        projectRole,
-        canManage,
-        canRunAi,
+        projectRole: resolved.projectRole,
+        roleKey: resolved.roleKey,
+        roleLabel: resolved.roleLabel,
+        roleDefinitionId: resolved.roleDefinitionId,
+        capabilities: resolved.effectiveCapabilities,
+        canManage: resolved.canManage,
+        canRunAi: resolved.canRunAi,
       },
     };
   }

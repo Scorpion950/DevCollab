@@ -93,6 +93,9 @@ export class WorkspacesService {
   ) {}
 
   private canCreateWorkspace(projectContext: ProjectContext): boolean {
+    if (projectContext.capabilities) {
+      return projectContext.capabilities.accessIde;
+    }
     return projectContext.canManage || projectContext.projectRole === "DEVELOPER";
   }
 
@@ -436,9 +439,9 @@ export class WorkspacesService {
     const workspaces = await Promise.all(
       workspaceRows.map(async (ws) => {
         let dirPresent = false;
-        if (capabilities.workerReachable) {
+        if (capabilities.workerReachable && ws.status !== "EXPIRED" && ws.status !== "FAILED") {
           dirPresent = await this.worker
-            .checkExists(ws.workspacePathKey)
+            .checkExists(ws.workspacePathKey, 800)
             .then((r) => r.exists)
             .catch(() => false);
         }
@@ -454,7 +457,19 @@ export class WorkspacesService {
       }),
     );
 
-    const tasks: TaskSummaryDto[] = taskRows.map(toTaskSummaryDto);
+    const isProjectManagerLike = projectContext.capabilities
+      ? projectContext.capabilities.manageTasks
+      : projectContext.canManage;
+    const tasks: TaskSummaryDto[] = taskRows.map((t) => {
+      const canOpen =
+        isProjectManagerLike ||
+        (Boolean(projectContext.capabilities?.openAssignedTasks ?? true) &&
+          t.assigneeId === actorUserId);
+      return {
+        ...toTaskSummaryDto(t),
+        canOpenDetail: canOpen,
+      };
+    });
     const proposals: IdeReviewableProposalDto[] = proposalRuns
       .filter((r) => r.proposals[0])
       .map((r) => ({
@@ -526,9 +541,18 @@ export class WorkspacesService {
     if (typeof body?.taskId === "string" && body.taskId.trim()) {
       const taskRow = await this.db.prisma.task.findFirst({
         where: { id: body.taskId.trim(), organizationId: orgId, projectId, archivedAt: null },
-        select: { id: true },
+        select: { id: true, assigneeId: true },
       });
       if (!taskRow) throw new NotFoundException("Selected task not found in this project.");
+      if (
+        projectContext.capabilities &&
+        !projectContext.capabilities.manageTasks &&
+        !(projectContext.capabilities.openAssignedTasks && taskRow.assigneeId === actorUserId)
+      ) {
+        throw new ForbiddenException(
+          "Binding an IDE workspace to a task is restricted to the task assignee, project managers, or admins.",
+        );
+      }
       taskId = taskRow.id;
     }
 

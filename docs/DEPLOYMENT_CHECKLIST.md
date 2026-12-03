@@ -11,7 +11,7 @@ DevCollab is a monorepo with three runtime services (`@devcollab/web`, `@devcoll
    - **Framework Preset:** Next.js (`apps/web/vercel.json` is preconfigured)
    - **Node.js Version:** `24.x`
 2. **Required Vercel Environment Variables:**
-   - `DATABASE_URL` — Neon **pooled** connection string (`-pooler...sslmode=require`)
+   - `DATABASE_URL` — Neon **pooled** connection string (`-pooler...sslmode=verify-full`)
    - `AUTH_URL` — Canonical HTTPS origin (e.g. `https://app.example.com`)
    - `AUTH_TRUST_HOST` — Set `true` (automatically trusted when `VERCEL=1`, explicit is clearest)
    - `AUTH_SECRET` — Strong 32+ char random string (`crypto.randomBytes(32).toString('base64')`)
@@ -54,8 +54,8 @@ Deploy `@devcollab/api` on a managed Node/Docker container service supporting pe
 ## 3. Database — Neon PostgreSQL (`packages/database`)
 
 1. Use **two distinct connection strings** from Neon:
-   - `DATABASE_URL`: `-pooler` hostname with `?sslmode=require` (used at runtime by `web`, `api`, and `worker`).
-   - `DIRECT_URL`: direct non-pooler hostname with `?sslmode=require` (used strictly for Prisma schema push/migrations).
+   - `DATABASE_URL`: `-pooler` hostname with `?sslmode=verify-full` (used at runtime by `web`, `api`, and `worker`).
+   - `DIRECT_URL`: direct non-pooler hostname with `?sslmode=verify-full` (used strictly for Prisma schema push/migrations).
 2. Run migrations strictly from CI/CD or controlled release step (never via automatic server boot on web):
    ```sh
    pnpm --filter @devcollab/database migrate:deploy

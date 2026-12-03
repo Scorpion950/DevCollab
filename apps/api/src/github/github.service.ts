@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { isValidStrictGitHubAppSlug } from "../config/environment";
 import {
   BadRequestException,
   ConflictException,
@@ -26,6 +27,7 @@ import type {
   PullRequestState,
   PullRequestsListResponseDto,
 } from "@devcollab/shared";
+import type { ProjectContext } from "../authorization/authorization.constants";
 import { AuthorizationService } from "../authorization/authorization.service";
 import {
   toGitHubInstallationDto,
@@ -187,6 +189,11 @@ export class GitHubService {
     projectId: string,
   ): Promise<{ installUrl: string; expiresAt: string }> {
     const creds = this.config.requireAppCredentials();
+    if (!isValidStrictGitHubAppSlug(creds.appSlug)) {
+      throw new ServiceUnavailableException(
+        "GITHUB_APP_SLUG is invalid; refusing to construct a GitHub installation URL.",
+      );
+    }
     await this.requireActiveProject(orgId, projectId);
 
     const rawState = randomBytes(32).toString("base64url");
@@ -1310,6 +1317,7 @@ export class GitHubService {
     orgId: string,
     projectId: string,
     input: { taskId: string; pullRequestId?: string; prNumber?: number },
+    projectContext?: ProjectContext,
   ): Promise<{ linked: true }> {
     await this.requireActiveProject(orgId, projectId);
     const repo = await this.requireConnectedProjectRepo(orgId, projectId);
@@ -1320,7 +1328,7 @@ export class GitHubService {
     const [task, pr, actor] = await Promise.all([
       this.db.prisma.task.findFirst({
         where: { id: input.taskId, projectId, organizationId: orgId },
-        select: { id: true, identifier: true, archivedAt: true },
+        select: { id: true, identifier: true, archivedAt: true, assigneeId: true },
       }),
       this.db.prisma.pullRequest.findFirst({
         where: {
@@ -1339,6 +1347,19 @@ export class GitHubService {
     ]);
 
     if (!task) throw new NotFoundException("Task not found in this project.");
+    if (projectContext?.capabilities) {
+      if (!projectContext.capabilities.reviewCode && !projectContext.capabilities.manageTasks) {
+        throw new ForbiddenException("Your project role does not permit linking pull requests.");
+      }
+      if (
+        !projectContext.capabilities.manageTasks &&
+        !(projectContext.capabilities.openAssignedTasks && task.assigneeId === actorUserId)
+      ) {
+        throw new ForbiddenException(
+          "Pull request linking is restricted to the task assignee, project managers, or admins.",
+        );
+      }
+    }
     if (task.archivedAt) {
       throw new ConflictException("Restore the task before linking pull requests.");
     }
@@ -1381,6 +1402,7 @@ export class GitHubService {
     orgId: string,
     projectId: string,
     input: { taskId: string; pullRequestId?: string; prNumber?: number },
+    projectContext?: ProjectContext,
   ): Promise<{ unlinked: true }> {
     await this.requireActiveProject(orgId, projectId);
     const repo = await this.requireConnectedProjectRepo(orgId, projectId);
@@ -1388,7 +1410,7 @@ export class GitHubService {
     const [task, pr, actor] = await Promise.all([
       this.db.prisma.task.findFirst({
         where: { id: input.taskId, projectId, organizationId: orgId },
-        select: { id: true },
+        select: { id: true, assigneeId: true },
       }),
       this.db.prisma.pullRequest.findFirst({
         where: {
@@ -1407,6 +1429,19 @@ export class GitHubService {
     ]);
 
     if (!task) throw new NotFoundException("Task not found in this project.");
+    if (projectContext?.capabilities) {
+      if (!projectContext.capabilities.reviewCode && !projectContext.capabilities.manageTasks) {
+        throw new ForbiddenException("Your project role does not permit unlinking pull requests.");
+      }
+      if (
+        !projectContext.capabilities.manageTasks &&
+        !(projectContext.capabilities.openAssignedTasks && task.assigneeId === actorUserId)
+      ) {
+        throw new ForbiddenException(
+          "Pull request unlinking is restricted to the task assignee, project managers, or admins.",
+        );
+      }
+    }
     if (!pr) throw new NotFoundException("Pull request not found in this project.");
 
     const who = actor?.name?.trim() || actor?.email || "A member";

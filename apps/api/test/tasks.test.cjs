@@ -382,7 +382,16 @@ test("Tasks: sequential identifiers, activity timeline, status completion/reopen
     key: "ATL",
   });
 
-  // Concurrent task creation generates unique sequential identifiers
+  // Ordinary developer without manageTasks cannot create tasks; PM/Owner can create unassigned & assigned tasks
+  await assert.rejects(
+    () =>
+      env.tasks.createTask("u_dev", false, org.id, project.id, {
+        title: "Unauthorized dev task",
+      }),
+    (err) => err.getStatus() === 403,
+  );
+
+  // Concurrent task creation by authorized owner generates unique sequential identifiers
   const [t1, t2] = await Promise.all([
     env.tasks.createTask("u_owner", true, org.id, project.id, {
       title: "Add trace headers",
@@ -391,7 +400,7 @@ test("Tasks: sequential identifiers, activity timeline, status completion/reopen
       assigneeId: "u_dev",
       labels: ["Api", "tracing", "api"],
     }),
-    env.tasks.createTask("u_dev", false, org.id, project.id, {
+    env.tasks.createTask("u_owner", true, org.id, project.id, {
       title: "Fix pagination cursor",
       status: "BACKLOG",
       priority: "URGENT",
@@ -399,6 +408,20 @@ test("Tasks: sequential identifiers, activity timeline, status completion/reopen
   ]);
   assert.deepEqual([t1.identifier, t2.identifier].sort(), ["ATL-001", "ATL-002"]);
   assert.deepEqual(t1.labels, ["api", "tracing"]);
+
+  // Ordinary developer can see unassigned task t2 summary in list, but CANNOT open detail, comment, or edit it
+  await assert.rejects(
+    () => env.tasks.getTaskDetail(org.id, project.id, t2.id, "u_dev", false),
+    (err) => err.getStatus() === 403,
+  );
+  await assert.rejects(
+    () => env.tasks.updateTask("u_dev", false, org.id, project.id, t2.id, { status: "IN_PROGRESS" }),
+    (err) => err.getStatus() === 403,
+  );
+  await assert.rejects(
+    () => env.tasks.addComment("u_dev", false, org.id, project.id, t2.id, "Trying to comment"),
+    (err) => err.getStatus() === 403,
+  );
 
   const t3 = await env.tasks.createTask("u_owner", true, org.id, project.id, {
     title: "Add readiness check",
@@ -464,8 +487,9 @@ test("Comments & Archiving: author-only edit, manager moderation delete, and arc
     name: "Relay",
     key: "RLY",
   });
-  const task = await env.tasks.createTask("u_dev1", false, org.id, project.id, {
+  const task = await env.tasks.createTask("u_owner", true, org.id, project.id, {
     title: "Implement webhook signature check",
+    assigneeId: "u_dev1",
   });
 
   // Dev1 posts a comment

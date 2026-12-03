@@ -273,7 +273,8 @@ test("Brick 9 E2E: Organization Analytics, Project Analytics, Personal Insights,
 
     const personalPageRes = await fetchWithJar(devJar, `${web}/app/tasks?view=insights`);
     assert.equal(personalPageRes.status, 200);
-    assert.match(await personalPageRes.text(), /My Tasks/);
+    const personalPageHtml = await personalPageRes.text();
+    assert.match(personalPageHtml, /Shared Tasks/);
 
     // 5. Verify strict RBAC across BFF endpoints
     assert.equal((await bffJson(devJar, "/api/workspace/analytics/organization")).status, 403);

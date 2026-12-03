@@ -252,6 +252,9 @@ export class AiAssistantService {
       typeof body.workspaceId === "string" && body.workspaceId.trim()
         ? body.workspaceId.trim()
         : null;
+    if (projectContext.capabilities && !projectContext.capabilities.requestAi) {
+      throw new ForbiddenException("Your project role does not permit AI assistant sessions.");
+    }
     if (workspaceId) {
       await this.assertWorkspaceAccess(actorUserId, orgId, projectId, workspaceId, projectContext);
     }
@@ -260,9 +263,18 @@ export class AiAssistantService {
     if (taskId) {
       const task = await this.db.prisma.task.findFirst({
         where: { id: taskId, organizationId: orgId, projectId, archivedAt: null },
-        select: { id: true },
+        select: { id: true, assigneeId: true },
       });
       if (!task) throw new NotFoundException("Linked task not found in this project.");
+      if (
+        projectContext.capabilities &&
+        !projectContext.capabilities.manageTasks &&
+        !(projectContext.capabilities.openAssignedTasks && task.assigneeId === actorUserId)
+      ) {
+        throw new ForbiddenException(
+          "Linking an AI assistant session to a task is restricted to the task assignee, project managers, or admins.",
+        );
+      }
     }
 
     const collabSessionId =
@@ -518,7 +530,7 @@ export class AiAssistantService {
               projectId: input.projectId,
               archivedAt: null,
             },
-            select: { id: true, identifier: true, title: true, description: true, status: true },
+            select: { id: true, identifier: true, title: true, description: true, status: true, assigneeId: true },
           })
         : Promise.resolve(null),
       prId
@@ -528,6 +540,17 @@ export class AiAssistantService {
           })
         : Promise.resolve(null),
     ]);
+
+    if (
+      taskRow &&
+      input.projectContext.capabilities &&
+      !input.projectContext.capabilities.manageTasks &&
+      !(input.projectContext.capabilities.openAssignedTasks && taskRow.assigneeId === input.actorUserId)
+    ) {
+      throw new ForbiddenException(
+        "Referencing full task details in AI assistant context is restricted to the task assignee, project managers, or admins.",
+      );
+    }
 
     const activeFilePath =
       typeof input.body.activeFilePath === "string"

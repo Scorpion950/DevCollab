@@ -41,6 +41,7 @@ export class AiController {
       projectId,
       request.projectContext,
       taskId?.trim() || undefined,
+      request.userId,
     );
   }
 
@@ -118,6 +119,7 @@ export class AiController {
       projectId,
       requireRequiredId(runId, "AI run"),
       request.projectContext,
+      request.userId,
     );
   }
 

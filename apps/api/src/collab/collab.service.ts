@@ -68,6 +68,9 @@ export class CollabService {
   ) {}
 
   private canParticipateInCollab(projectContext: ProjectContext): boolean {
+    if (projectContext.capabilities) {
+      return projectContext.capabilities.collaborate;
+    }
     return projectContext.canManage || projectContext.projectRole === "DEVELOPER";
   }
 

@@ -1,6 +1,12 @@
-import { CanActivate, ExecutionContext, Injectable } from "@nestjs/common";
+import { CanActivate, ExecutionContext, ForbiddenException, Injectable } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
-import { PROJECT_MODE_KEY, type ProjectAccessMode, type ScopedRequest } from "./authorization.constants";
+import type { ProjectCapabilities } from "@devcollab/shared";
+import {
+  PROJECT_CAPABILITIES_KEY,
+  PROJECT_MODE_KEY,
+  type ProjectAccessMode,
+  type ScopedRequest,
+} from "./authorization.constants";
 import { AuthorizationService } from "./authorization.service";
 
 @Injectable()
@@ -25,6 +31,20 @@ export class ProjectAccessGuard implements CanActivate {
       mode,
       request.orgContext,
     );
+    const requiredCapabilities =
+      this.reflector.getAllAndOverride<Array<keyof ProjectCapabilities> | undefined>(
+        PROJECT_CAPABILITIES_KEY,
+        [context.getHandler(), context.getClass()],
+      ) ?? [];
+
+    if (requiredCapabilities.length > 0 && resolved.projectContext.capabilities) {
+      for (const cap of requiredCapabilities) {
+        if (!resolved.projectContext.capabilities[cap]) {
+          throw new ForbiddenException(`Your project role lacks the "${cap}" capability.`);
+        }
+      }
+    }
+
     request.orgContext = resolved.orgContext;
     request.projectContext = resolved.projectContext;
     return true;

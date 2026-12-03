@@ -6,7 +6,6 @@ import {
   FolderGit2,
   GitBranch,
   GitPullRequest,
-  List,
   ShieldCheck,
   UsersRound,
 } from "lucide-react";
@@ -106,7 +105,7 @@ export default async function ProjectDetailPage({
           </Button>
           <Button asChild size="compact">
             <Link href={`/app/projects/${project.id}/tasks`}>
-              <Columns3 size={15} /> Open Board
+              <Columns3 size={15} /> Open Tasks
             </Link>
           </Button>
           {project.canManageProject && (
@@ -152,14 +151,9 @@ export default async function ProjectDetailPage({
           <section className="app-card" aria-labelledby="project-recent-tasks-heading">
             <div className="app-card-header">
               <h2 id="project-recent-tasks-heading">Recently updated tasks</h2>
-              <div className="inline-actions">
-                <Link href={`/app/projects/${project.id}/tasks`} className="badge">
-                  <Columns3 size={12} /> Board
-                </Link>
-                <Link href={`/app/projects/${project.id}/tasks?view=list`} className="badge">
-                  <List size={12} /> List
-                </Link>
-              </div>
+              <Link href={`/app/projects/${project.id}/tasks`} className="badge">
+                <Columns3 size={12} /> Open Tasks
+              </Link>
             </div>
 
             {recentTasks.length === 0 ? (
@@ -328,7 +322,9 @@ export default async function ProjectDetailPage({
                           <small>{dev.email}</small>
                         </div>
                       </div>
-                      <span className="badge badge-sage">Developer</span>
+                      <span className="badge badge-sage">
+                        {dev.roleLabel || "Developer"}
+                      </span>
                     </div>
                   ))}
                 </div>

@@ -98,6 +98,11 @@ export function IdeAiAssistantPanel({
 
   const abortRef = useRef<AbortController | null>(null);
   const lastSeqHandledRef = useRef<number>(0);
+  const activeConvIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    activeConvIdRef.current = activeConv?.id ?? null;
+  }, [activeConv?.id]);
 
   const loadStatusAndList = useCallback(async () => {
     const [statusRes, listRes] = await Promise.all([
@@ -115,7 +120,7 @@ export function IdeAiAssistantPanel({
     if (listRes.ok) {
       const payload = (await listRes.json()) as { conversations: AiConversationSummaryDto[] };
       setConversations(payload.conversations ?? []);
-      if (!activeConv && payload.conversations.length > 0) {
+      if (!activeConvIdRef.current && payload.conversations.length > 0) {
         const firstId = payload.conversations[0]!.id;
         const detailRes = await fetch(
           `/api/workspace/projects/${encodeURIComponent(projectId)}/ai/assistant/conversations/${encodeURIComponent(firstId)}`,
@@ -126,7 +131,7 @@ export function IdeAiAssistantPanel({
         }
       }
     }
-  }, [projectId, activeConv]);
+  }, [projectId]);
 
   useEffect(() => {
     void loadStatusAndList();

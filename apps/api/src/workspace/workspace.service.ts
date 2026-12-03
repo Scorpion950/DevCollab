@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Injectable, UnauthorizedException } from "@nestjs/common";
 import type { ManagedProjectRef, WorkspaceBootstrap } from "@devcollab/shared";
 import { toOrganizationSummary } from "../common/mappers";
@@ -68,12 +69,24 @@ export class WorkspaceService {
           }))
       : [];
 
+    const managedProjectIds = managedProjects.map((project) => project.id);
+    const orgVector = organizations
+      .map((org) => `${org.id}:${org.role}:${org.lifecycleStatus}`)
+      .join("|");
+    const permissionsVersion = createHash("sha256")
+      .update(
+        `${user.id}::${activeOrganization?.id ?? ""}::${activeOrganization?.role ?? ""}::${activeOrganization?.lifecycleStatus ?? ""}::${orgVector}::${managedProjectIds.join(",")}`,
+      )
+      .digest("hex")
+      .slice(0, 16);
+
     return {
       user,
       organizations,
       activeOrganization,
-      managedProjectIds: managedProjects.map((project) => project.id),
+      managedProjectIds,
       managedProjects,
+      permissionsVersion,
     };
   }
 }

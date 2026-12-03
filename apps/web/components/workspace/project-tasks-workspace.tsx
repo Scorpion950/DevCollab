@@ -8,10 +8,13 @@ import {
   Columns3,
   List,
   ListTodo,
+  Lock,
   MessageSquare,
   Plus,
   RotateCcw,
   Search,
+  SlidersHorizontal,
+  UserCheck,
   X,
 } from "lucide-react";
 import type {
@@ -56,6 +59,9 @@ export function ProjectTasksWorkspace({
 }) {
   const { project, orgMembers } = initialData;
   const canEditProject = project.status === "ACTIVE";
+  const canManageTasks =
+    canEditProject && (project.currentUserCapabilities?.manageTasks ?? project.canManageProject);
+  const canAccessIde = project.currentUserCapabilities?.accessIde ?? true;
 
   const [view, setView] = useState<ViewMode>(initialView);
   const [tasks, setTasks] = useState<TaskSummaryDto[]>(initialData.items);
@@ -76,6 +82,8 @@ export function ProjectTasksWorkspace({
   const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
   const [dropTargetStatus, setDropTargetStatus] = useState<TaskStatus | null>(null);
   const [movingIds, setMovingIds] = useState<Set<string>>(() => new Set());
+  const [claimingId, setClaimingId] = useState<string | null>(null);
+  const [filtersExpanded, setFiltersExpanded] = useState(false);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [createTitle, setCreateTitle] = useState("");
@@ -97,6 +105,15 @@ export function ProjectTasksWorkspace({
 
   const abortListRef = useRef<AbortController | null>(null);
   const firstFilterMount = useRef(true);
+  const drawerTriggerRef = useRef<HTMLElement | null>(null);
+  const drawerScrollYRef = useRef<number>(0);
+
+  function openTaskDrawer(task: TaskSummaryDto, trigger?: HTMLElement | null) {
+    if (task.canOpenDetail === false) return;
+    drawerTriggerRef.current =
+      trigger ?? (typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null);
+    setActiveTaskId(task.id);
+  }
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -200,6 +217,27 @@ export function ProjectTasksWorkspace({
     return () => controller.abort();
   }, [activeTaskId, project.id]);
 
+  const drawerOpen = Boolean(activeTaskId);
+
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    const prevBodyOverflow = document.body.style.overflow;
+    drawerScrollYRef.current = window.scrollY;
+    document.documentElement.style.overflow = "hidden";
+    document.body.style.overflow = "hidden";
+
+    return () => {
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.overflow = prevBodyOverflow;
+      window.scrollTo({ top: drawerScrollYRef.current, behavior: "auto" });
+      const trigger = drawerTriggerRef.current;
+      if (trigger && trigger.isConnected) {
+        requestAnimationFrame(() => trigger.focus({ preventScroll: true }));
+      }
+    };
+  }, [drawerOpen]);
+
   useEffect(() => {
     if (!activeTaskId) return;
     function onKey(event: KeyboardEvent) {
@@ -215,15 +253,18 @@ export function ProjectTasksWorkspace({
     return () => window.removeEventListener("keydown", onKey);
   }, [activeTaskId, drawerDirty]);
 
+  const activeSecondaryFilterCount =
+    (priorityFilter !== "ALL" ? 1 : 0) +
+    (assigneeFilter !== "ALL" ? 1 : 0) +
+    (mineOnly ? 1 : 0) +
+    (overdueOnly ? 1 : 0) +
+    (archivedOnly ? 1 : 0) +
+    (sortMode !== "priority" ? 1 : 0);
+
   const hasFilters =
     Boolean(searchInput) ||
     statusFilter !== "ALL" ||
-    priorityFilter !== "ALL" ||
-    assigneeFilter !== "ALL" ||
-    mineOnly ||
-    overdueOnly ||
-    archivedOnly ||
-    sortMode !== "priority";
+    activeSecondaryFilterCount > 0;
 
   function resetFilters() {
     setSearchInput("");
@@ -278,7 +319,9 @@ export function ProjectTasksWorkspace({
   async function moveTaskStatus(taskId: string, nextStatus: TaskStatus) {
     if (!canEditProject || archivedOnly) return;
     const current = tasks.find((t) => t.id === taskId);
-    if (!current || current.status === nextStatus || movingIds.has(taskId)) return;
+    if (!current || current.canEditTask === false || current.status === nextStatus || movingIds.has(taskId)) {
+      return;
+    }
 
     const snapshot = tasks;
     const nextMoving = new Set(movingIds);
@@ -324,6 +367,34 @@ export function ProjectTasksWorkspace({
         copy.delete(taskId);
         return copy;
       });
+    }
+  }
+
+  async function claimTask(taskId: string) {
+    if (!canEditProject || archivedOnly || claimingId) return;
+    const current = tasks.find((t) => t.id === taskId);
+    if (!current || current.canClaimTask === false) return;
+    setClaimingId(taskId);
+    setBoardError(null);
+    try {
+      const res = await fetch(
+        `/api/workspace/projects/${encodeURIComponent(project.id)}/tasks/${encodeURIComponent(taskId)}/claim`,
+        { method: "POST" },
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setBoardError(data?.message ?? `Failed to claim ${current.identifier}.`);
+        return;
+      }
+      const updated = data as TaskDetailDto;
+      setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      if (activeTaskDetail?.id === updated.id) {
+        setActiveTaskDetail(updated);
+      }
+    } catch {
+      setBoardError(`Network error claiming ${current.identifier}.`);
+    } finally {
+      setClaimingId(null);
     }
   }
 
@@ -424,8 +495,9 @@ export function ProjectTasksWorkspace({
           <h1>{project.name} · Tasks</h1>
           <ProjectSubnav
             projectId={project.id}
-            active={view === "list" ? "list" : "board"}
+            active="tasks"
             canManageProject={project.canManageProject}
+            canAccessIde={canAccessIde}
           />
         </div>
 
@@ -448,7 +520,7 @@ export function ProjectTasksWorkspace({
               <List size={14} /> List View
             </Button>
           </div>
-          {canEditProject && (
+          {canManageTasks && (
             <Button type="button" size="compact" onClick={() => setCreateOpen(true)}>
               <Plus size={15} /> New Task
             </Button>
@@ -463,104 +535,122 @@ export function ProjectTasksWorkspace({
       )}
 
       <section className="task-toolbar" aria-label="Search and filter tasks">
-        <label className="task-search-wrap">
-          <span className="sr-only">Search tasks</span>
-          <Search size={15} className="task-search-icon" aria-hidden="true" />
-          <input
-            type="search"
-            className="field-input task-search-input"
-            placeholder="Search by title, ID (e.g. ATL-001), or description…"
-            value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
-          />
-        </label>
+        <div className="task-toolbar-primary">
+          <label className="task-search-wrap">
+            <span className="sr-only">Search tasks</span>
+            <Search size={15} className="task-search-icon" aria-hidden="true" />
+            <input
+              type="search"
+              className="field-input task-search-input"
+              placeholder="Search by title, ID (e.g. ATL-001), or description…"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+            />
+          </label>
 
-        <select
-          aria-label="Filter by status"
-          className="field-select toolbar-select"
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value as "ALL" | TaskStatus)}
-        >
-          <option value="ALL">All statuses</option>
-          {TASK_STATUS_ORDER.map((s) => (
-            <option key={s} value={s}>
-              {TASK_STATUS_LABEL[s]}
-            </option>
-          ))}
-        </select>
+          <select
+            aria-label="Filter by status"
+            className="field-select toolbar-select"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as "ALL" | TaskStatus)}
+          >
+            <option value="ALL">All statuses</option>
+            {TASK_STATUS_ORDER.map((s) => (
+              <option key={s} value={s}>
+                {TASK_STATUS_LABEL[s]}
+              </option>
+            ))}
+          </select>
 
-        <select
-          aria-label="Filter by priority"
-          className="field-select toolbar-select"
-          value={priorityFilter}
-          onChange={(e) => setPriorityFilter(e.target.value as "ALL" | TaskPriority)}
-        >
-          <option value="ALL">All priorities</option>
-          {TASK_PRIORITY_ORDER.map((p) => (
-            <option key={p} value={p}>
-              {TASK_PRIORITY_LABEL[p]}
-            </option>
-          ))}
-        </select>
-
-        <select
-          aria-label="Filter by assignee"
-          className="field-select toolbar-select"
-          value={mineOnly ? currentUserId : assigneeFilter}
-          disabled={mineOnly}
-          onChange={(e) => setAssigneeFilter(e.target.value)}
-        >
-          <option value="ALL">All assignees</option>
-          <option value="UNASSIGNED">Unassigned</option>
-          {orgMembers.map((m) => (
-            <option key={m.userId} value={m.userId}>
-              {m.name || m.email}
-            </option>
-          ))}
-        </select>
-
-        <select
-          aria-label="Sort tasks"
-          className="field-select toolbar-select"
-          value={sortMode}
-          onChange={(e) => setSortMode(e.target.value as SortMode)}
-        >
-          <option value="priority">Sort: Priority</option>
-          <option value="newest">Sort: Newest</option>
-          <option value="oldest">Sort: Oldest</option>
-          <option value="dueDate">Sort: Due date</option>
-        </select>
-
-        <div className="inline-actions" style={{ gap: ".45rem" }}>
           <Button
             type="button"
             size="compact"
-            variant={mineOnly ? "primary" : "secondary"}
-            onClick={() => setMineOnly((v) => !v)}
+            variant={filtersExpanded || activeSecondaryFilterCount > 0 ? "primary" : "secondary"}
+            className="toolbar-filter-toggle"
+            aria-expanded={filtersExpanded}
+            onClick={() => setFiltersExpanded((v) => !v)}
           >
-            My tasks
+            <SlidersHorizontal size={14} />
+            Filters{activeSecondaryFilterCount > 0 ? ` (${activeSecondaryFilterCount})` : ""}
           </Button>
-          <Button
-            type="button"
-            size="compact"
-            variant={overdueOnly ? "primary" : "secondary"}
-            onClick={() => setOverdueOnly((v) => !v)}
+        </div>
+
+        <div className="task-toolbar-secondary" data-expanded={filtersExpanded}>
+          <select
+            aria-label="Filter by priority"
+            className="field-select toolbar-select"
+            value={priorityFilter}
+            onChange={(e) => setPriorityFilter(e.target.value as "ALL" | TaskPriority)}
           >
-            Overdue
-          </Button>
-          <Button
-            type="button"
-            size="compact"
-            variant={archivedOnly ? "primary" : "secondary"}
-            onClick={() => setArchivedOnly((v) => !v)}
+            <option value="ALL">All priorities</option>
+            {TASK_PRIORITY_ORDER.map((p) => (
+              <option key={p} value={p}>
+                {TASK_PRIORITY_LABEL[p]}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by assignee"
+            className="field-select toolbar-select"
+            value={mineOnly ? currentUserId : assigneeFilter}
+            disabled={mineOnly}
+            onChange={(e) => setAssigneeFilter(e.target.value)}
           >
-            Archived ({summary.archived})
-          </Button>
-          {hasFilters && (
-            <Button type="button" size="compact" variant="secondary" onClick={resetFilters}>
-              <RotateCcw size={13} /> Reset
+            <option value="ALL">All assignees</option>
+            <option value="UNASSIGNED">Unassigned</option>
+            {orgMembers.map((m) => (
+              <option key={m.userId} value={m.userId}>
+                {m.name || m.email}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Sort tasks"
+            className="field-select toolbar-select"
+            value={sortMode}
+            onChange={(e) => setSortMode(e.target.value as SortMode)}
+          >
+            <option value="priority">Sort: Priority</option>
+            <option value="newest">Sort: Newest</option>
+            <option value="oldest">Sort: Oldest</option>
+            <option value="dueDate">Sort: Due date</option>
+          </select>
+
+          <div className="inline-actions" style={{ gap: ".45rem" }}>
+            <Button
+              type="button"
+              size="compact"
+              variant={mineOnly ? "primary" : "secondary"}
+              onClick={() => setMineOnly((v) => !v)}
+            >
+              My tasks
             </Button>
-          )}
+            <Button
+              type="button"
+              size="compact"
+              variant={overdueOnly ? "primary" : "secondary"}
+              onClick={() => setOverdueOnly((v) => !v)}
+            >
+              Overdue
+            </Button>
+            {canManageTasks && (
+              <Button
+                type="button"
+                size="compact"
+                variant={archivedOnly ? "primary" : "secondary"}
+                onClick={() => setArchivedOnly((v) => !v)}
+              >
+                Archived ({summary.archived})
+              </Button>
+            )}
+            {hasFilters && (
+              <Button type="button" size="compact" variant="secondary" onClick={resetFilters}>
+                <RotateCcw size={13} /> Reset
+              </Button>
+            )}
+          </div>
         </div>
       </section>
 
@@ -597,7 +687,7 @@ export function ProjectTasksWorkspace({
                 Reset filters
               </Button>
             )}
-            {canEditProject && !archivedOnly && (
+            {canManageTasks && !archivedOnly && (
               <Button type="button" size="compact" onClick={() => setCreateOpen(true)}>
                 <Plus size={14} /> Create task
               </Button>
@@ -614,39 +704,50 @@ export function ProjectTasksWorkspace({
               <p className="field-hint">No archived tasks found.</p>
             ) : (
               <div className="form-stack">
-                {tasks.map((task) => (
-                  <div key={task.id} className="archived-task-row">
-                    <div>
-                      <button
-                        type="button"
-                        className="task-link-row"
-                        onClick={() => setActiveTaskId(task.id)}
-                      >
-                        <span className="project-key">{task.identifier}</span>
-                        <strong>{task.title}</strong>
-                      </button>
+                {tasks.map((task) => {
+                  const canOpen = task.canOpenDetail !== false;
+                  return (
+                    <div key={task.id} className="archived-task-row">
+                      <div>
+                        {canOpen ? (
+                          <button
+                            type="button"
+                            className="task-link-row"
+                            onClick={(e) => openTaskDrawer(task, e.currentTarget)}
+                          >
+                            <span className="project-key">{task.identifier}</span>
+                            <strong>{task.title}</strong>
+                          </button>
+                        ) : (
+                          <div className="task-link-row task-link-restricted" title={task.accessReason ?? "Restricted"}>
+                            <span className="project-key">{task.identifier}</span>
+                            <strong>{task.title}</strong>
+                            <Lock size={13} aria-label="Restricted task" />
+                          </div>
+                        )}
+                      </div>
+                      <div className="inline-actions">
+                        <TaskStatusBadge status={task.status} />
+                        {project.canManageProject && project.status === "ACTIVE" && (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="compact"
+                            onClick={() => handleRestoreFromList(task.id)}
+                          >
+                            <ArchiveRestore size={14} /> Restore
+                          </Button>
+                        )}
+                      </div>
                     </div>
-                    <div className="inline-actions">
-                      <TaskStatusBadge status={task.status} />
-                      {project.canManageProject && project.status === "ACTIVE" && (
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="compact"
-                          onClick={() => handleRestoreFromList(task.id)}
-                        >
-                          <ArchiveRestore size={14} /> Restore
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
         ) : (
           <section aria-label="Kanban board" aria-busy={loadingList}>
-            {tasks.length === 0 && !hasFilters && canEditProject && (
+            {tasks.length === 0 && !hasFilters && canManageTasks && (
               <div className="banner banner-neutral" style={{ marginBottom: "1rem" }}>
                 <span>No tasks yet. Create your first task or drag cards between columns as work progresses.</span>
                 <Button type="button" size="compact" onClick={() => setCreateOpen(true)}>
@@ -654,7 +755,8 @@ export function ProjectTasksWorkspace({
                 </Button>
               </div>
             )}
-            <div className="kanban-board">
+            <div className="kanban-board-scroll">
+              <div className="kanban-board">
               {TASK_STATUS_ORDER.map((status) => {
                 const colTasks = columns[status];
                 const isDropActive = dropTargetStatus === status;
@@ -698,14 +800,21 @@ export function ProjectTasksWorkspace({
                       ) : (
                         colTasks.map((task) => {
                           const isMoving = movingIds.has(task.id);
+                          const canOpen = task.canOpenDetail !== false;
+                          const canEditThisTask = canEditProject && task.canEditTask !== false;
+                          const canClaim = canEditProject && task.canClaimTask === true;
                           return (
                             <article
                               key={task.id}
-                              className="kanban-card"
-                              draggable={canEditProject && !isMoving}
+                              className={`kanban-card${canOpen ? "" : " kanban-card-restricted"}`}
+                              draggable={canEditThisTask && !isMoving}
                               data-dragging={draggedTaskId === task.id}
                               aria-busy={isMoving}
                               onDragStart={(e) => {
+                                if (!canEditThisTask) {
+                                  e.preventDefault();
+                                  return;
+                                }
                                 setDraggedTaskId(task.id);
                                 e.dataTransfer.setData("text/plain", task.id);
                                 e.dataTransfer.effectAllowed = "move";
@@ -717,17 +826,36 @@ export function ProjectTasksWorkspace({
                             >
                               <div className="kanban-card-top">
                                 <span className="project-key">{task.identifier}</span>
-                                <TaskPriorityBadge priority={task.priority} />
+                                <div className="inline-actions" style={{ gap: ".35rem" }}>
+                                  {!canOpen && (
+                                    <span
+                                      className="badge badge-neutral"
+                                      title={task.accessReason ?? "Restricted to assignee or project manager"}
+                                    >
+                                      <Lock size={11} aria-hidden="true" />
+                                    </span>
+                                  )}
+                                  <TaskPriorityBadge priority={task.priority} />
+                                </div>
                               </div>
 
-                              <button
-                                type="button"
-                                className="kanban-card-title"
-                                title={task.title}
-                                onClick={() => setActiveTaskId(task.id)}
-                              >
-                                {task.title}
-                              </button>
+                              {canOpen ? (
+                                <button
+                                  type="button"
+                                  className="kanban-card-title"
+                                  title={task.title}
+                                  onClick={(e) => openTaskDrawer(task, e.currentTarget)}
+                                >
+                                  {task.title}
+                                </button>
+                              ) : (
+                                <div
+                                  className="kanban-card-title kanban-card-title-locked"
+                                  title={task.accessReason ?? task.title}
+                                >
+                                  {task.title}
+                                </div>
+                              )}
 
                               {task.labels.length > 0 && (
                                 <div className="kanban-card-labels">
@@ -751,7 +879,7 @@ export function ProjectTasksWorkspace({
                                   )}
                                 </div>
 
-                                {canEditProject && (
+                                {canEditThisTask ? (
                                   <select
                                     aria-label={`Move ${task.identifier} status`}
                                     className="card-move-select"
@@ -767,7 +895,18 @@ export function ProjectTasksWorkspace({
                                       </option>
                                     ))}
                                   </select>
-                                )}
+                                ) : canClaim ? (
+                                  <Button
+                                    type="button"
+                                    size="compact"
+                                    variant="secondary"
+                                    disabled={claimingId === task.id}
+                                    onClick={() => claimTask(task.id)}
+                                  >
+                                    <UserCheck size={12} />
+                                    {claimingId === task.id ? "Claiming…" : "Claim"}
+                                  </Button>
+                                ) : null}
                               </div>
                             </article>
                           );
@@ -777,6 +916,7 @@ export function ProjectTasksWorkspace({
                   </div>
                 );
               })}
+              </div>
             </div>
             <p className="field-hint" style={{ marginTop: ".75rem" }}>
               Columns follow the selected sort order ({sortMode}). Drag cards or use the column
@@ -798,18 +938,44 @@ export function ProjectTasksWorkspace({
                 </tr>
               </thead>
               <tbody>
-                {tasks.map((task) => (
+                {tasks.map((task) => {
+                  const canOpen = task.canOpenDetail !== false;
+                  const canEditThisTask = canEditProject && !archivedOnly && task.canEditTask !== false;
+                  const canClaim = canEditProject && !archivedOnly && task.canClaimTask === true;
+                  return (
                   <tr key={task.id}>
                     <td>
                       <div className="form-stack" style={{ gap: ".3rem" }}>
-                        <button
-                          type="button"
-                          className="task-link-row"
-                          onClick={() => setActiveTaskId(task.id)}
-                        >
-                          <span className="project-key">{task.identifier}</span>
-                          <strong title={task.title}>{task.title}</strong>
-                        </button>
+                        {canOpen ? (
+                          <button
+                            type="button"
+                            className="task-link-row"
+                            onClick={(e) => openTaskDrawer(task, e.currentTarget)}
+                          >
+                            <span className="project-key">{task.identifier}</span>
+                            <strong title={task.title}>{task.title}</strong>
+                          </button>
+                        ) : (
+                          <div className="task-link-row task-link-restricted" title={task.accessReason ?? "Restricted task"}>
+                            <span className="project-key">{task.identifier}</span>
+                            <strong title={task.title}>{task.title}</strong>
+                            <span className="badge badge-neutral">
+                              <Lock size={11} aria-hidden="true" /> Locked
+                            </span>
+                            {canClaim && (
+                              <Button
+                                type="button"
+                                size="compact"
+                                variant="secondary"
+                                disabled={claimingId === task.id}
+                                onClick={() => claimTask(task.id)}
+                              >
+                                <UserCheck size={12} />
+                                {claimingId === task.id ? "Claiming…" : "Claim"}
+                              </Button>
+                            )}
+                          </div>
+                        )}
                         {task.labels.length > 0 && (
                           <div className="inline-actions" style={{ gap: ".3rem" }}>
                             {task.labels.slice(0, 4).map((l) => (
@@ -822,7 +988,7 @@ export function ProjectTasksWorkspace({
                       </div>
                     </td>
                     <td>
-                      {canEditProject && !archivedOnly ? (
+                      {canEditThisTask ? (
                         <select
                           aria-label={`Change status for ${task.identifier}`}
                           className="field-select"
@@ -862,25 +1028,45 @@ export function ProjectTasksWorkspace({
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
 
           <div className="task-cards-mobile">
-            {tasks.map((task) => (
+            {tasks.map((task) => {
+              const canOpen = task.canOpenDetail !== false;
+              const canClaim = canEditProject && !archivedOnly && task.canClaimTask === true;
+              return (
               <div key={task.id} className="task-mobile-card">
                 <div className="inline-actions" style={{ justifyContent: "space-between" }}>
                   <span className="project-key">{task.identifier}</span>
-                  <TaskPriorityBadge priority={task.priority} />
+                  <div className="inline-actions" style={{ gap: ".35rem" }}>
+                    {!canOpen && (
+                      <span
+                        className="badge badge-neutral"
+                        title={task.accessReason ?? "Restricted task"}
+                      >
+                        <Lock size={11} aria-hidden="true" />
+                      </span>
+                    )}
+                    <TaskPriorityBadge priority={task.priority} />
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  className="kanban-card-title"
-                  onClick={() => setActiveTaskId(task.id)}
-                >
-                  {task.title}
-                </button>
+                {canOpen ? (
+                  <button
+                    type="button"
+                    className="kanban-card-title"
+                    onClick={(e) => openTaskDrawer(task, e.currentTarget)}
+                  >
+                    {task.title}
+                  </button>
+                ) : (
+                  <div className="kanban-card-title kanban-card-title-locked" title={task.accessReason ?? task.title}>
+                    {task.title}
+                  </div>
+                )}
                 <div className="inline-actions" style={{ justifyContent: "space-between" }}>
                   <div className="inline-actions" style={{ gap: ".4rem" }}>
                     <UserAvatar user={task.assignee} size="sm" />
@@ -888,11 +1074,26 @@ export function ProjectTasksWorkspace({
                       {task.assignee?.name || task.assignee?.email || "Unassigned"}
                     </span>
                   </div>
-                  <TaskStatusBadge status={task.status} />
+                  <div className="inline-actions" style={{ gap: ".4rem" }}>
+                    {canClaim && (
+                      <Button
+                        type="button"
+                        size="compact"
+                        variant="secondary"
+                        disabled={claimingId === task.id}
+                        onClick={() => claimTask(task.id)}
+                      >
+                        <UserCheck size={12} />
+                        {claimingId === task.id ? "Claiming…" : "Claim"}
+                      </Button>
+                    )}
+                    <TaskStatusBadge status={task.status} />
+                  </div>
                 </div>
                 <DueDateChip dueDate={task.dueDate} status={task.status} />
               </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}

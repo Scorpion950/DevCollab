@@ -55,7 +55,7 @@ export default async function TaskDetailPage({
             </Link>
           </Button>
           <Button asChild variant="secondary" size="compact">
-            <Link href="/app/tasks">My Tasks</Link>
+            <Link href="/app/tasks">Tasks</Link>
           </Button>
         </div>
       </section>
@@ -76,7 +76,7 @@ export default async function TaskDetailPage({
           </p>
           <ProjectSubnav
             projectId={projectId}
-            active="board"
+            active="tasks"
             canManageProject={canManageProject}
           />
         </div>

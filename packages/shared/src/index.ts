@@ -11,6 +11,60 @@ export type InvitationStatus = "PENDING" | "ACCEPTED" | "REVOKED" | "EXPIRED";
 export type ProjectStatus = "ACTIVE" | "ARCHIVED";
 export type ProjectRole = "PROJECT_MANAGER" | "DEVELOPER";
 
+export type PredefinedProjectRoleKey =
+  | "PROJECT_MANAGER"
+  | "TECHNICAL_LEAD"
+  | "SOFTWARE_DEVELOPER"
+  | "FRONTEND_DEVELOPER"
+  | "BACKEND_DEVELOPER"
+  | "FULL_STACK_DEVELOPER"
+  | "QA_ENGINEER"
+  | "TESTER"
+  | "DEVOPS_ENGINEER"
+  | "UI_UX_DESIGNER"
+  | "CODE_REVIEWER"
+  | "SECURITY_ENGINEER"
+  | "VIEWER";
+
+export type ProjectRoleKey = PredefinedProjectRoleKey | "CUSTOM";
+export type ProjectRoleTemplateKey =
+  | "VIEWER"
+  | "CONTRIBUTOR"
+  | "REVIEWER"
+  | "LEAD"
+  | "PROJECT_MANAGER"
+  | "CUSTOM";
+
+export interface ProjectCapabilities {
+  viewProject: boolean;
+  viewTaskSummaries: boolean;
+  openAssignedTasks: boolean;
+  manageTasks: boolean;
+  assignTasks: boolean;
+  reviewCode: boolean;
+  accessIde: boolean;
+  collaborate: boolean;
+  requestAi: boolean;
+  initiateAiRuns: boolean;
+  viewAnalytics: boolean;
+  manageSettings: boolean;
+}
+
+export interface ProjectRoleDefinitionDto {
+  id: string;
+  projectId: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  templateKey: ProjectRoleTemplateKey;
+  baseRole: ProjectRole;
+  capabilities: ProjectCapabilities;
+  isSystem: boolean;
+  assignedCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type TaskStatus = "BACKLOG" | "TODO" | "IN_PROGRESS" | "IN_REVIEW" | "DONE";
 export type TaskPriority = "URGENT" | "HIGH" | "MEDIUM" | "LOW";
 export type TaskActivityType =
@@ -91,6 +145,11 @@ export interface TaskSummaryDto {
   assignee: TaskUserRef | null;
   creator: TaskUserRef | null;
   commentCount: number;
+  canOpenDetail?: boolean;
+  canEditTask?: boolean;
+  canAssignTask?: boolean;
+  canClaimTask?: boolean;
+  accessReason?: string | null;
 }
 
 export interface TaskCommentDto {
@@ -127,6 +186,9 @@ export interface TaskDetailDto extends TaskSummaryDto {
   projectKey: string;
   canEditTask: boolean;
   canArchiveTask: boolean;
+  canAssignTask?: boolean;
+  canClaimTask?: boolean;
+  canChangeStatus?: boolean;
   comments: TaskCommentDto[];
   activities: TaskActivityDto[];
   linkedPullRequests?: LinkedPullRequestRefDto[];
@@ -164,6 +226,8 @@ export interface MyTaskItemDto extends TaskSummaryDto {
   organizationSlug: string;
 }
 
+export type SharedTaskItemDto = MyTaskItemDto;
+
 export interface MyTasksResponseDto {
   items: MyTaskItemDto[];
   counts: {
@@ -172,8 +236,27 @@ export interface MyTasksResponseDto {
     overdue: number;
     completed: number;
     all: number;
+    unassigned?: number;
+    team?: number;
+    archived?: number;
   };
+  availableProjects?: Array<{
+    id: string;
+    name: string;
+    key: string;
+    organizationId: string;
+    organizationName: string;
+  }>;
+  availableOrganizations?: Array<{
+    id: string;
+    name: string;
+    slug: string;
+    role: OrganizationRole;
+  }>;
+  assignees?: TaskUserRef[];
 }
+
+export type SharedTasksResponseDto = MyTasksResponseDto;
 
 export interface UserSummary {
   id: string;
@@ -224,6 +307,16 @@ export interface WorkspaceBootstrap {
   activeOrganization: OrganizationSummary | null;
   managedProjectIds: string[];
   managedProjects: ManagedProjectRef[];
+  permissionsVersion?: string;
+}
+
+export interface OrganizationMemberProjectRefDto {
+  projectId: string;
+  projectName: string;
+  projectKey: string;
+  role: ProjectRole;
+  roleKey: ProjectRoleKey;
+  roleLabel: string;
 }
 
 export interface OrganizationMemberDto {
@@ -235,6 +328,7 @@ export interface OrganizationMemberDto {
   role: OrganizationRole;
   status: MembershipStatus;
   joinedAt: string;
+  projectAssignments?: OrganizationMemberProjectRefDto[];
 }
 
 export interface OrganizationInvitationDto {
@@ -281,6 +375,12 @@ export interface ProjectPersonDto {
   email: string;
   image: string | null;
   role: ProjectRole;
+  roleKey?: ProjectRoleKey;
+  roleLabel?: string;
+  roleDefinitionId?: string | null;
+  capabilities?: ProjectCapabilities;
+  orgRole?: OrganizationRole;
+  hasManagementAuthority?: boolean;
   canRunAi?: boolean;
   assignedAt: string;
 }
@@ -294,12 +394,16 @@ export interface ProjectSummaryDto {
   description: string | null;
   status: ProjectStatus;
   allowDeveloperAiRuns?: boolean;
+  allowSelfAssignUnassigned?: boolean;
   currentUserCanRunAi?: boolean;
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;
   projectManagers: ProjectPersonDto[];
   currentUserProjectRole: ProjectRole | null;
+  currentUserRoleKey?: ProjectRoleKey | null;
+  currentUserRoleLabel?: string | null;
+  currentUserCapabilities?: ProjectCapabilities;
   canManageProject: boolean;
 }
 
@@ -360,6 +464,8 @@ export interface ProjectManagementDashboardDto {
   recentActivity: AuditLogEntryDto[];
   taskSummary: ProjectTaskSummaryDto;
   recentTaskActivity: TaskActivityDto[];
+  customRoles?: ProjectRoleDefinitionDto[];
+  actorCapabilities?: ProjectCapabilities;
 }
 
 export interface GitHubAppConfigStatusDto {

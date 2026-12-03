@@ -57,6 +57,11 @@ export function storageWarningForMode(mode: WorkspaceStorageMode): string | null
 export class WorkerClientService {
   private transport: WorkerHttpTransport = DEFAULT_WORKER_TRANSPORT;
   private secretCache: { raw: string; key: Uint8Array } | null = null;
+  private capabilitiesCache: {
+    baseUrl: string;
+    expiresAt: number;
+    value: WorkspaceRuntimeCapabilitiesDto;
+  } | null = null;
 
   constructor(@Optional() @Inject(ConfigService) private readonly config?: ConfigService) {}
 
@@ -230,6 +235,14 @@ export class WorkerClientService {
 
   async getRuntimeCapabilities(): Promise<WorkspaceRuntimeCapabilitiesDto> {
     const cfg = this.getWorkerConfig();
+    const now = Date.now();
+    if (
+      this.capabilitiesCache &&
+      this.capabilitiesCache.baseUrl === cfg.baseUrl &&
+      now < this.capabilitiesCache.expiresAt
+    ) {
+      return this.capabilitiesCache.value;
+    }
     const hasSecret =
       Boolean(
         this.config?.get<string>("INTERNAL_AUTH_SECRET") ?? process.env.INTERNAL_AUTH_SECRET,
@@ -239,7 +252,7 @@ export class WorkerClientService {
       const res = await this.transport.request(`${cfg.baseUrl}/health`, {
         method: "GET",
         headers: { Accept: "application/json" },
-        timeoutMs: 2500,
+        timeoutMs: 800,
       });
       if (res.status !== 200) {
         return {
@@ -270,7 +283,7 @@ export class WorkerClientService {
         data.storageMode === "DURABLE" || data.storageMode === "LOCAL_VOLUME"
           ? data.storageMode
           : "EPHEMERAL";
-      return {
+      const result: WorkspaceRuntimeCapabilitiesDto = {
         workerConfigured: hasSecret,
         workerReachable: true,
         workerReason: `Connected to worker ${data.workerId ?? "runtime"}.`,
@@ -283,8 +296,14 @@ export class WorkerClientService {
         storageWarning: storageWarningForMode(storageMode),
         maxFileBytes: data.maxFileBytes ?? 524_288,
       };
+      this.capabilitiesCache = {
+        baseUrl: cfg.baseUrl,
+        expiresAt: Date.now() + 2000,
+        value: result,
+      };
+      return result;
     } catch {
-      return {
+      const offline: WorkspaceRuntimeCapabilitiesDto = {
         workerConfigured: hasSecret,
         workerReachable: false,
         workerReason:
@@ -298,6 +317,12 @@ export class WorkerClientService {
         storageWarning: storageWarningForMode("EPHEMERAL"),
         maxFileBytes: 524_288,
       };
+      this.capabilitiesCache = {
+        baseUrl: cfg.baseUrl,
+        expiresAt: Date.now() + 1000,
+        value: offline,
+      };
+      return offline;
     }
   }
 
@@ -324,8 +349,11 @@ export class WorkerClientService {
     );
   }
 
-  checkExists(pathKey: string) {
-    return this.callWorker<{ exists: boolean }>(`/workspaces/${encodeURIComponent(pathKey)}/exists`);
+  checkExists(pathKey: string, timeoutMs?: number) {
+    return this.callWorker<{ exists: boolean }>(
+      `/workspaces/${encodeURIComponent(pathKey)}/exists`,
+      timeoutMs ? { timeoutMs } : {},
+    );
   }
 
   deleteWorkspace(pathKey: string) {

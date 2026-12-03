@@ -2,7 +2,12 @@ import { createPrivateKey, type KeyObject } from "node:crypto";
 import { Injectable, ServiceUnavailableException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import type { GitHubAppConfigStatusDto } from "@devcollab/shared";
-import { normalizePrivateKeyPem, type AppConfiguration } from "../config/environment";
+import {
+  isValidStrictGitHubAppSlug,
+  normalizePrivateKeyPem,
+  parseGitHubAppSlug,
+  type AppConfiguration,
+} from "../config/environment";
 
 export interface GitHubAppCredentials {
   appId: string;
@@ -17,9 +22,12 @@ export class GitHubConfigService {
 
   private readRaw() {
     const cfg = this.config?.get("github", { infer: true });
+    const rawSlugInput = cfg?.appSlug ?? process.env.GITHUB_APP_SLUG;
+    const parsedSlug = parseGitHubAppSlug(rawSlugInput);
     return {
       appId: cfg?.appId ?? process.env.GITHUB_APP_ID?.trim() ?? undefined,
-      appSlug: cfg?.appSlug ?? process.env.GITHUB_APP_SLUG?.trim() ?? undefined,
+      appSlug: parsedSlug.slug,
+      appSlugError: parsedSlug.error,
       privateKeyPem:
         cfg?.privateKey ?? normalizePrivateKeyPem(process.env.GITHUB_APP_PRIVATE_KEY),
       webhookSecret:
@@ -43,7 +51,11 @@ export class GitHubConfigService {
     const raw = this.readRaw();
     const missingFields: string[] = [];
     if (!raw.appId || !/^\d+$/.test(raw.appId)) missingFields.push("GITHUB_APP_ID");
-    if (!raw.appSlug) missingFields.push("GITHUB_APP_SLUG");
+    if (raw.appSlugError) {
+      missingFields.push(`GITHUB_APP_SLUG (${raw.appSlugError})`);
+    } else if (!raw.appSlug || !isValidStrictGitHubAppSlug(raw.appSlug)) {
+      missingFields.push("GITHUB_APP_SLUG");
+    }
     if (!raw.privateKeyPem) {
       missingFields.push("GITHUB_APP_PRIVATE_KEY");
     } else if (!this.parsePrivateKey(raw.privateKeyPem)) {
@@ -52,7 +64,7 @@ export class GitHubConfigService {
 
     return {
       configured: missingFields.length === 0,
-      appSlug: raw.appSlug ?? null,
+      appSlug: raw.appSlugError ? null : (raw.appSlug ?? null),
       missingFields,
     };
   }
@@ -60,9 +72,9 @@ export class GitHubConfigService {
   requireAppCredentials(): GitHubAppCredentials {
     const raw = this.readRaw();
     const status = this.getStatus();
-    if (!status.configured || !raw.appId || !raw.appSlug) {
+    if (!status.configured || !raw.appId || !raw.appSlug || !isValidStrictGitHubAppSlug(raw.appSlug)) {
       throw new ServiceUnavailableException(
-        `GitHub App is not configured on this server (missing: ${status.missingFields.join(", ")}).`,
+        `GitHub App is not configured cleanly on this server (${status.missingFields.join(", ")}).`,
       );
     }
     const privateKey = this.parsePrivateKey(raw.privateKeyPem);

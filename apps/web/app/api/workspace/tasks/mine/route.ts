@@ -8,11 +8,26 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const params = new URLSearchParams();
   const scope = url.searchParams.get("scope") === "all" ? "all" : "org";
-  const filter = url.searchParams.get("filter") ?? "active";
   params.set("scope", scope);
-  params.set("filter", filter);
   if (scope !== "all" && auth.orgId) {
     params.set("orgId", auth.orgId);
+  }
+  for (const key of [
+    "view",
+    "filter",
+    "projectId",
+    "status",
+    "priority",
+    "assigneeId",
+    "due",
+    "search",
+    "sort",
+  ]) {
+    const val = url.searchParams.get(key);
+    if (val !== null && val !== "") params.set(key, val);
+  }
+  if (!params.has("filter") && !params.has("view")) {
+    params.set("filter", "active");
   }
 
   const res = await apiUserFetch(auth.userId, `/tasks/mine?${params.toString()}`);

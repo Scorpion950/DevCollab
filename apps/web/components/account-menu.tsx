@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useFormStatus } from "react-dom";
-import { ChevronDown, LogOut, SunMoon, UserRound } from "lucide-react";
+import { ChevronDown, LogOut, Plus, SunMoon, UserRound } from "lucide-react";
 import { logout } from "@/app/auth/actions";
 import {
   SIGNING_OUT_STORAGE_KEY,
@@ -83,6 +83,10 @@ export function AccountMenu({
         <PendingLink href="/app/profile" onClick={closeMenu}>
           <UserRound size={16} />
           Profile &amp; organizations
+        </PendingLink>
+        <PendingLink href="/app/organizations/new" onClick={closeMenu}>
+          <Plus size={16} />
+          Create organization
         </PendingLink>
         <button
           type="button"

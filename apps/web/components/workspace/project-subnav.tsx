@@ -2,17 +2,17 @@ import {
   BarChart3,
   Bot,
   Code2,
-  Columns3,
   FolderGit2,
   FolderKanban,
   GitPullRequest,
-  List,
+  ListTodo,
   ShieldCheck,
 } from "lucide-react";
 import { PendingLink } from "@/components/ui/pending-link";
 
 type ProjectSubnavSection =
   | "overview"
+  | "tasks"
   | "board"
   | "list"
   | "repository"
@@ -26,20 +26,23 @@ export function ProjectSubnav({
   projectId,
   active,
   canManageProject,
+  canAccessIde = true,
 }: {
   projectId: string;
   active: ProjectSubnavSection;
   canManageProject: boolean;
+  canAccessIde?: boolean;
 }) {
+  const normalizedActive =
+    active === "board" || active === "list" ? "tasks" : active;
   const base = `/app/projects/${projectId}`;
   const items = [
     { key: "overview", href: base, label: "Overview", Icon: FolderKanban, visible: true },
-    { key: "board", href: `${base}/tasks`, label: "Board", Icon: Columns3, visible: true },
-    { key: "list", href: `${base}/tasks?view=list`, label: "List", Icon: List, visible: true },
+    { key: "tasks", href: `${base}/tasks`, label: "Tasks", Icon: ListTodo, visible: true },
     { key: "repository", href: `${base}/repository`, label: "Repository", Icon: FolderGit2, visible: true },
     { key: "pull-requests", href: `${base}/pull-requests`, label: "Pull Requests", Icon: GitPullRequest, visible: true },
     { key: "ai", href: `${base}/ai`, label: "AI Agents", Icon: Bot, visible: true },
-    { key: "ide", href: `${base}/ide`, label: "IDE", Icon: Code2, visible: true },
+    { key: "ide", href: `${base}/ide`, label: "IDE", Icon: Code2, visible: canAccessIde },
     { key: "analytics", href: `${base}/analytics`, label: "Analytics", Icon: BarChart3, visible: true },
     { key: "manage", href: `${base}/manage`, label: "Management", Icon: ShieldCheck, visible: canManageProject },
   ] as const;
@@ -53,7 +56,7 @@ export function ProjectSubnav({
             key={key}
             href={href}
             className="project-subnav-link"
-            aria-current={active === key ? "page" : undefined}
+            aria-current={normalizedActive === key ? "page" : undefined}
           >
             <Icon size={15} /> {label}
           </PendingLink>

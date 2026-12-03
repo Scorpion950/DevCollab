@@ -8,12 +8,24 @@ import {
 } from "@nestjs/common";
 import type {
   OrganizationRole,
+  PredefinedProjectRoleKey,
+  ProjectCapabilities,
   ProjectDetailDto,
   ProjectManagementDashboardDto,
   ProjectRole,
+  ProjectRoleDefinitionDto,
+  ProjectRoleTemplateKey,
   ProjectStatus,
   ProjectSummaryDto,
 } from "@devcollab/shared";
+import {
+  CONTRIBUTOR_CAPABILITIES,
+  PREDEFINED_PROJECT_ROLE_CATALOG,
+  PREDEFINED_PROJECT_ROLE_MAP,
+  PROJECT_CAPABILITY_KEYS,
+  normalizeCapabilitiesObject,
+  resolveEffectiveProjectAssignment,
+} from "../authorization/authorization.constants";
 import { canAssignProjectRole } from "../authorization/authorization.service";
 import {
   emptyTaskSummary,
@@ -21,6 +33,7 @@ import {
   toOrganizationMemberDto,
   toProjectDetailDto,
   toProjectRepositorySummaryDto,
+  toProjectRoleDefinitionDto,
   toProjectSummaryDto,
 } from "../common/mappers";
 import {
@@ -39,6 +52,431 @@ export class ProjectsService {
     private readonly db: DatabaseService,
     @Optional() private readonly tasks?: TasksService,
   ) {}
+
+  private async attachRoleDefinitions<
+    T extends {
+      roleAssignments: Array<{
+        roleDefinitionId?: string | null;
+        roleDefinition?: {
+          id: string;
+          name: string;
+          baseRole: ProjectRole;
+          capabilities: unknown;
+        } | null;
+      }>;
+    },
+  >(projects: T[]): Promise<T[]> {
+    const repo = this.db.prisma.projectRoleDefinition;
+    if (!repo?.findMany) return projects;
+    const defIds = new Set<string>();
+    for (const p of projects) {
+      for (const a of p.roleAssignments) {
+        if (a.roleDefinitionId) defIds.add(a.roleDefinitionId);
+      }
+    }
+    if (defIds.size === 0) return projects;
+    const defs = await repo.findMany({
+      where: { id: { in: [...defIds] } },
+      select: { id: true, name: true, baseRole: true, capabilities: true },
+    });
+    const map = new Map(defs.map((d) => [d.id, d]));
+    for (const p of projects) {
+      for (const a of p.roleAssignments) {
+        if (a.roleDefinitionId) {
+          a.roleDefinition = map.get(a.roleDefinitionId) ?? null;
+        }
+      }
+    }
+    return projects;
+  }
+
+  private resolveTargetRoleSpec(
+    body: {
+      role?: unknown;
+      roleKey?: unknown;
+      roleDefinitionId?: unknown;
+    },
+    customDef: {
+      id: string;
+      name: string;
+      baseRole: ProjectRole;
+      capabilities: unknown;
+    } | null,
+  ): {
+    role: ProjectRole;
+    roleKey: PredefinedProjectRoleKey | "CUSTOM";
+    roleLabel: string;
+    roleDefinitionId: string | null;
+    capabilities: ProjectCapabilities;
+  } {
+    if (customDef) {
+      return {
+        role: customDef.baseRole,
+        roleKey: "CUSTOM",
+        roleLabel: customDef.name,
+        roleDefinitionId: customDef.id,
+        capabilities: normalizeCapabilitiesObject(customDef.capabilities, CONTRIBUTOR_CAPABILITIES),
+      };
+    }
+
+    if (typeof body?.roleKey === "string" && body.roleKey.trim()) {
+      const keyRaw = body.roleKey.trim().toUpperCase() as PredefinedProjectRoleKey;
+      const meta = PREDEFINED_PROJECT_ROLE_MAP.get(keyRaw);
+      if (!meta) {
+        throw new BadRequestException("Unsupported project role selected.");
+      }
+      return {
+        role: meta.baseRole,
+        roleKey: meta.key,
+        roleLabel: meta.label,
+        roleDefinitionId: null,
+        capabilities: meta.capabilities,
+      };
+    }
+
+    if (body?.role === "PROJECT_MANAGER" || body?.role === "DEVELOPER") {
+      const key: PredefinedProjectRoleKey =
+        body.role === "PROJECT_MANAGER" ? "PROJECT_MANAGER" : "SOFTWARE_DEVELOPER";
+      const meta = PREDEFINED_PROJECT_ROLE_MAP.get(key)!;
+      return {
+        role: meta.baseRole,
+        roleKey: meta.key,
+        roleLabel: meta.label,
+        roleDefinitionId: null,
+        capabilities: meta.capabilities,
+      };
+    }
+
+    throw new BadRequestException("Select a valid project role or custom role.");
+  }
+
+  private validateCustomRolePayload(
+    actorOrgRole: OrganizationRole,
+    body: {
+      name?: unknown;
+      description?: unknown;
+      templateKey?: unknown;
+      capabilities?: unknown;
+    },
+  ): {
+    name: string;
+    slug: string;
+    description: string | null;
+    templateKey: ProjectRoleTemplateKey;
+    baseRole: ProjectRole;
+    capabilities: ProjectCapabilities;
+  } {
+    if (typeof body?.name !== "string") {
+      throw new BadRequestException("Custom role name is required.");
+    }
+    const name = body.name.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
+    if (name.length < 2 || name.length > 48) {
+      throw new BadRequestException("Custom role name must be between 2 and 48 characters.");
+    }
+    const slug = name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48);
+    if (!slug) {
+      throw new BadRequestException("Custom role name must include alphanumeric characters.");
+    }
+    const description = optionalDescription(body?.description, 300);
+
+    const rawTemplate =
+      typeof body?.templateKey === "string" ? body.templateKey.trim().toUpperCase() : "CUSTOM";
+    const allowedTemplates: ProjectRoleTemplateKey[] = [
+      "VIEWER",
+      "CONTRIBUTOR",
+      "REVIEWER",
+      "LEAD",
+      "PROJECT_MANAGER",
+      "CUSTOM",
+    ];
+    const templateKey: ProjectRoleTemplateKey = allowedTemplates.includes(
+      rawTemplate as ProjectRoleTemplateKey,
+    )
+      ? (rawTemplate as ProjectRoleTemplateKey)
+      : "CUSTOM";
+
+    if (!body?.capabilities || typeof body.capabilities !== "object") {
+      throw new BadRequestException("Explicit capabilities must be configured for a custom role.");
+    }
+    const rawCaps = body.capabilities as Record<string, unknown>;
+    const capabilities: ProjectCapabilities = {
+      viewProject: true,
+      viewTaskSummaries: true,
+      openAssignedTasks: Boolean(rawCaps.openAssignedTasks),
+      manageTasks: Boolean(rawCaps.manageTasks),
+      assignTasks: Boolean(rawCaps.assignTasks),
+      reviewCode: Boolean(rawCaps.reviewCode),
+      accessIde: Boolean(rawCaps.accessIde),
+      collaborate: Boolean(rawCaps.collaborate),
+      requestAi: Boolean(rawCaps.requestAi),
+      initiateAiRuns: Boolean(rawCaps.initiateAiRuns),
+      viewAnalytics: Boolean(rawCaps.viewAnalytics),
+      manageSettings: Boolean(rawCaps.manageSettings),
+    };
+
+    for (const key of PROJECT_CAPABILITY_KEYS) {
+      if (rawCaps[key] !== undefined && typeof rawCaps[key] !== "boolean") {
+        throw new BadRequestException(`Capability "${key}" must be a boolean.`);
+      }
+    }
+
+    const isOrgAdmin = actorOrgRole === "OWNER" || actorOrgRole === "ADMIN";
+    const grantsPrivilegedCaps =
+      capabilities.manageSettings ||
+      capabilities.manageTasks ||
+      capabilities.assignTasks ||
+      capabilities.initiateAiRuns;
+
+    if (!isOrgAdmin && grantsPrivilegedCaps) {
+      throw new ForbiddenException(
+        "Only organization Owners or Admins can grant manageSettings, manageTasks, assignTasks, or initiateAiRuns capabilities on custom roles.",
+      );
+    }
+
+    // Even if a custom role is named "Owner" or "Admin", baseRole only confers project-level management
+    // when explicit manageSettings capability is granted by an Owner/Admin; it never grants org authority.
+    const baseRole: ProjectRole = capabilities.manageSettings ? "PROJECT_MANAGER" : "DEVELOPER";
+
+    return { name, slug, description, templateKey, baseRole, capabilities };
+  }
+
+  getRoleCatalog() {
+    return PREDEFINED_PROJECT_ROLE_CATALOG;
+  }
+
+  async listCustomRoles(orgId: string, projectId: string): Promise<ProjectRoleDefinitionDto[]> {
+    if (!this.db.prisma.projectRoleDefinition?.findMany) return [];
+    const project = await this.db.prisma.project.findFirst({
+      where: { id: projectId, organizationId: orgId },
+      select: { id: true },
+    });
+    if (!project) throw new NotFoundException("Project not found in this organization.");
+    const rows = await this.db.prisma.projectRoleDefinition.findMany({
+      where: { projectId },
+      orderBy: [{ name: "asc" }],
+      include: { _count: { select: { assignments: true } } },
+    });
+    return rows.map(toProjectRoleDefinitionDto);
+  }
+
+  async createCustomRole(
+    actorUserId: string,
+    actorOrgRole: OrganizationRole,
+    orgId: string,
+    projectId: string,
+    body: { name?: unknown; description?: unknown; templateKey?: unknown; capabilities?: unknown },
+  ): Promise<ProjectRoleDefinitionDto> {
+    if (!this.db.prisma.projectRoleDefinition) {
+      throw new ConflictException("Custom project roles table is unavailable.");
+    }
+    const spec = this.validateCustomRolePayload(actorOrgRole, body);
+
+    try {
+      const created = await this.db.prisma.$transaction(async (tx) => {
+        const project = await tx.project.findFirst({
+          where: { id: projectId, organizationId: orgId },
+          select: { id: true, name: true },
+        });
+        if (!project) throw new NotFoundException("Project not found in this organization.");
+
+        const row = await tx.projectRoleDefinition.create({
+          data: {
+            projectId,
+            name: spec.name,
+            slug: spec.slug,
+            description: spec.description,
+            templateKey: spec.templateKey,
+            baseRole: spec.baseRole,
+            capabilities: spec.capabilities as unknown as object,
+            createdById: actorUserId,
+          },
+          include: { _count: { select: { assignments: true } } },
+        });
+
+        await tx.organizationAuditLog.create({
+          data: {
+            organizationId: orgId,
+            projectId,
+            actorId: actorUserId,
+            action: "PROJECT_CUSTOM_ROLE_CREATED",
+            summary: `Created custom project role "${spec.name}" on ${project.name}`,
+          },
+        });
+
+        return row;
+      });
+
+      return toProjectRoleDefinitionDto(created);
+    } catch (error) {
+      if (isPrismaUniqueError(error)) {
+        throw new ConflictException(`A custom role named "${spec.name}" already exists on this project.`);
+      }
+      throw error;
+    }
+  }
+
+  async updateCustomRole(
+    actorUserId: string,
+    actorOrgRole: OrganizationRole,
+    orgId: string,
+    projectId: string,
+    roleId: string,
+    body: { name?: unknown; description?: unknown; templateKey?: unknown; capabilities?: unknown },
+  ): Promise<ProjectRoleDefinitionDto> {
+    const spec = this.validateCustomRolePayload(actorOrgRole, body);
+
+    try {
+      const updated = await this.db.prisma.$transaction(async (tx) => {
+        const project = await tx.project.findFirst({
+          where: { id: projectId, organizationId: orgId },
+          select: { id: true, name: true },
+        });
+        if (!project) throw new NotFoundException("Project not found in this organization.");
+
+        const existing = await tx.projectRoleDefinition.findFirst({
+          where: { id: roleId, projectId },
+        });
+        if (!existing) throw new NotFoundException("Custom project role not found.");
+
+        const isOrgAdmin = actorOrgRole === "OWNER" || actorOrgRole === "ADMIN";
+        const existingCaps = normalizeCapabilitiesObject(existing.capabilities, CONTRIBUTOR_CAPABILITIES);
+        if (
+          !isOrgAdmin &&
+          (existingCaps.manageSettings ||
+            existingCaps.manageTasks ||
+            existingCaps.assignTasks ||
+            existingCaps.initiateAiRuns)
+        ) {
+          throw new ForbiddenException(
+            "Only organization Owners or Admins can modify privileged custom roles.",
+          );
+        }
+
+        const row = await tx.projectRoleDefinition.update({
+          where: { id: roleId },
+          data: {
+            name: spec.name,
+            slug: spec.slug,
+            description: spec.description,
+            templateKey: spec.templateKey,
+            baseRole: spec.baseRole,
+            capabilities: spec.capabilities as unknown as object,
+          },
+          include: { _count: { select: { assignments: true } } },
+        });
+
+        await tx.projectRoleAssignment.updateMany({
+          where: { projectId, roleDefinitionId: roleId },
+          data: {
+            role: spec.baseRole,
+            roleKey: "CUSTOM",
+            roleLabel: spec.name,
+            capabilities: spec.capabilities as unknown as object,
+          },
+        });
+
+        await tx.organizationAuditLog.create({
+          data: {
+            organizationId: orgId,
+            projectId,
+            actorId: actorUserId,
+            action: "PROJECT_CUSTOM_ROLE_UPDATED",
+            summary: `Updated custom project role "${spec.name}" on ${project.name}`,
+          },
+        });
+
+        return row;
+      });
+
+      return toProjectRoleDefinitionDto(updated);
+    } catch (error) {
+      if (isPrismaUniqueError(error)) {
+        throw new ConflictException(`Another custom role named "${spec.name}" already exists on this project.`);
+      }
+      throw error;
+    }
+  }
+
+  async deleteCustomRole(
+    actorUserId: string,
+    actorOrgRole: OrganizationRole,
+    orgId: string,
+    projectId: string,
+    roleId: string,
+    fallbackRoleKeyInput?: unknown,
+  ): Promise<{ deleted: true; reassignedCount: number; fallbackRoleKey: PredefinedProjectRoleKey }> {
+    const rawFallback =
+      typeof fallbackRoleKeyInput === "string" && fallbackRoleKeyInput.trim()
+        ? (fallbackRoleKeyInput.trim().toUpperCase() as PredefinedProjectRoleKey)
+        : "SOFTWARE_DEVELOPER";
+    const fallbackMeta = PREDEFINED_PROJECT_ROLE_MAP.get(rawFallback);
+    if (!fallbackMeta) {
+      throw new BadRequestException("Fallback role must be a valid predefined project role.");
+    }
+    const isOrgAdmin = actorOrgRole === "OWNER" || actorOrgRole === "ADMIN";
+    if (!isOrgAdmin && fallbackMeta.baseRole === "PROJECT_MANAGER") {
+      throw new ForbiddenException("Only organization Owners or Admins can reassign to Project Manager.");
+    }
+
+    return this.db.prisma.$transaction(async (tx) => {
+      const project = await tx.project.findFirst({
+        where: { id: projectId, organizationId: orgId },
+        select: { id: true, name: true },
+      });
+      if (!project) throw new NotFoundException("Project not found in this organization.");
+
+      const existing = await tx.projectRoleDefinition.findFirst({
+        where: { id: roleId, projectId },
+      });
+      if (!existing) throw new NotFoundException("Custom project role not found.");
+
+      const existingCaps = normalizeCapabilitiesObject(existing.capabilities, CONTRIBUTOR_CAPABILITIES);
+      if (
+        !isOrgAdmin &&
+        (existingCaps.manageSettings ||
+          existingCaps.manageTasks ||
+          existingCaps.assignTasks ||
+          existingCaps.initiateAiRuns)
+      ) {
+        throw new ForbiddenException(
+          "Only organization Owners or Admins can delete privileged custom roles.",
+        );
+      }
+
+      const reassigned = await tx.projectRoleAssignment.updateMany({
+        where: { projectId, roleDefinitionId: roleId },
+        data: {
+          role: fallbackMeta.baseRole,
+          roleKey: fallbackMeta.key,
+          roleLabel: fallbackMeta.label,
+          roleDefinitionId: null,
+          capabilities: fallbackMeta.capabilities as unknown as object,
+        },
+      });
+
+      await tx.projectRoleDefinition.delete({ where: { id: roleId } });
+
+      await tx.organizationAuditLog.create({
+        data: {
+          organizationId: orgId,
+          projectId,
+          actorId: actorUserId,
+          action: "PROJECT_CUSTOM_ROLE_DELETED",
+          summary: `Deleted custom role "${existing.name}" on ${project.name} and reassigned ${reassigned.count} member(s) to ${fallbackMeta.label}`,
+        },
+      });
+
+      return {
+        deleted: true,
+        reassignedCount: reassigned.count,
+        fallbackRoleKey: fallbackMeta.key,
+      };
+    });
+  }
 
   async listProjects(
     orgId: string,
@@ -61,6 +499,7 @@ export class ProjectsService {
       },
     });
 
+    await this.attachRoleDefinitions(projects);
     return projects.map((project) => toProjectSummaryDto(project, actorUserId, actorOrgRole));
   }
 
@@ -74,17 +513,44 @@ export class ProjectsService {
       description?: unknown;
       status?: unknown;
       projectManagerId?: unknown;
+      allowSelfAssignUnassigned?: unknown;
+      roleAssignments?: unknown;
     },
   ): Promise<ProjectDetailDto> {
     const name = requireProjectName(body?.name);
     const key = requireProjectKey(body?.key);
     const description = optionalDescription(body?.description, 1000);
     const status: ProjectStatus = body?.status === "ARCHIVED" ? "ARCHIVED" : "ACTIVE";
+    if (
+      body?.allowSelfAssignUnassigned !== undefined &&
+      typeof body.allowSelfAssignUnassigned !== "boolean"
+    ) {
+      throw new BadRequestException("allowSelfAssignUnassigned must be a boolean.");
+    }
+    const allowSelfAssignUnassigned = Boolean(body?.allowSelfAssignUnassigned);
     const baseSlug = requireProjectSlug(name, key);
     const requestedManagerId =
       typeof body?.projectManagerId === "string" && body.projectManagerId.trim()
         ? body.projectManagerId.trim()
         : actorUserId;
+
+    const initialAssignments: Array<{ userId: string; roleKey: PredefinedProjectRoleKey }> = [];
+    if (Array.isArray(body?.roleAssignments)) {
+      for (const entry of body.roleAssignments) {
+        if (!entry || typeof entry !== "object") continue;
+        const uid = typeof (entry as Record<string, unknown>).userId === "string"
+          ? ((entry as Record<string, unknown>).userId as string).trim()
+          : "";
+        if (!uid || uid === requestedManagerId) continue;
+        const rawKey = typeof (entry as Record<string, unknown>).roleKey === "string"
+          ? (((entry as Record<string, unknown>).roleKey as string).trim().toUpperCase() as PredefinedProjectRoleKey)
+          : "SOFTWARE_DEVELOPER";
+        if (!PREDEFINED_PROJECT_ROLE_MAP.has(rawKey)) {
+          throw new BadRequestException("Unsupported initial project role selected.");
+        }
+        initialAssignments.push({ userId: uid, roleKey: rawKey });
+      }
+    }
 
     try {
       const project = await this.db.prisma.$transaction(async (tx) => {
@@ -121,19 +587,48 @@ export class ProjectsService {
             slug,
             description,
             status,
+            ...(allowSelfAssignUnassigned ? { allowSelfAssignUnassigned } : {}),
             archivedAt: status === "ARCHIVED" ? new Date() : null,
             createdById: actorUserId,
           },
         });
 
+        const pmMeta = PREDEFINED_PROJECT_ROLE_MAP.get("PROJECT_MANAGER")!;
         await tx.projectRoleAssignment.create({
           data: {
             projectId: created.id,
             userId: requestedManagerId,
             role: "PROJECT_MANAGER",
+            roleKey: pmMeta.key,
+            roleLabel: pmMeta.label,
+            capabilities: pmMeta.capabilities as unknown as object,
             assignedById: actorUserId,
           },
         });
+
+        for (const extra of initialAssignments) {
+          const memberCheck = await tx.organizationMembership.findUnique({
+            where: { organizationId_userId: { organizationId: orgId, userId: extra.userId } },
+            select: { status: true },
+          });
+          if (!memberCheck || memberCheck.status !== "ACTIVE") {
+            throw new BadRequestException(
+              "All assigned project members must be active members of this organization.",
+            );
+          }
+          const meta = PREDEFINED_PROJECT_ROLE_MAP.get(extra.roleKey)!;
+          await tx.projectRoleAssignment.create({
+            data: {
+              projectId: created.id,
+              userId: extra.userId,
+              role: meta.baseRole,
+              roleKey: meta.key,
+              roleLabel: meta.label,
+              capabilities: meta.capabilities as unknown as object,
+              assignedById: actorUserId,
+            },
+          });
+        }
 
         await tx.organizationAuditLog.create({
           data: {
@@ -201,6 +696,7 @@ export class ProjectsService {
     if (!project) {
       throw new NotFoundException("Project not found in this organization.");
     }
+    await this.attachRoleDefinitions([project]);
     return {
       ...toProjectDetailDto(project, actorUserId, actorOrgRole),
       ...(taskSummary ? { taskSummary } : {}),
@@ -215,7 +711,7 @@ export class ProjectsService {
     actorUserId: string,
     actorOrgRole: OrganizationRole,
   ): Promise<ProjectManagementDashboardDto> {
-    const [project, orgMembers, recentActivity, recentTaskActivity] = await Promise.all([
+    const [project, orgMembers, recentActivity, recentTaskActivity, customRoles] = await Promise.all([
       this.getProjectDetail(orgId, projectId, actorUserId, actorOrgRole),
       this.db.prisma.organizationMembership.findMany({
         where: { organizationId: orgId, status: "ACTIVE" },
@@ -231,11 +727,26 @@ export class ProjectsService {
         include: { actor: { select: { id: true, name: true, email: true } } },
       }),
       this.tasks ? this.tasks.listRecentTaskActivity(orgId, projectId, 12) : Promise.resolve([]),
+      this.listCustomRoles(orgId, projectId),
     ]);
+
+    const memberOrgRoleMap = new Map(orgMembers.map((m) => [m.userId, m.role]));
+    const enrichedMembers = project.members.map((m) => {
+      const mOrgRole = memberOrgRoleMap.get(m.userId);
+      return {
+        ...m,
+        ...(mOrgRole ? { orgRole: mOrgRole } : {}),
+        hasManagementAuthority:
+          mOrgRole === "OWNER" ||
+          mOrgRole === "ADMIN" ||
+          m.role === "PROJECT_MANAGER" ||
+          Boolean(m.capabilities?.manageSettings),
+      };
+    });
 
     const isOrgAdmin = actorOrgRole === "OWNER" || actorOrgRole === "ADMIN";
     return {
-      project,
+      project: { ...project, members: enrichedMembers },
       orgRole: actorOrgRole,
       canEditDetails: project.canManageProject,
       canArchiveOrRestore: isOrgAdmin,
@@ -245,6 +756,8 @@ export class ProjectsService {
       recentActivity: recentActivity.map(toAuditLogEntryDto),
       taskSummary: project.taskSummary ?? emptyTaskSummary(),
       recentTaskActivity,
+      customRoles,
+      ...(project.currentUserCapabilities ? { actorCapabilities: project.currentUserCapabilities } : {}),
     };
   }
 
@@ -258,11 +771,12 @@ export class ProjectsService {
       key?: unknown;
       description?: unknown;
       allowDeveloperAiRuns?: unknown;
+      allowSelfAssignUnassigned?: unknown;
     },
   ): Promise<ProjectDetailDto> {
     const isOrgAdmin = actorOrgRole === "OWNER" || actorOrgRole === "ADMIN";
-    const aiPolicyOnly =
-      body?.allowDeveloperAiRuns !== undefined &&
+    const policyOnly =
+      (body?.allowDeveloperAiRuns !== undefined || body?.allowSelfAssignUnassigned !== undefined) &&
       body?.name === undefined &&
       body?.key === undefined &&
       body?.description === undefined;
@@ -270,12 +784,22 @@ export class ProjectsService {
     if (body?.allowDeveloperAiRuns !== undefined && typeof body.allowDeveloperAiRuns !== "boolean") {
       throw new BadRequestException("allowDeveloperAiRuns must be a boolean.");
     }
+    if (
+      body?.allowSelfAssignUnassigned !== undefined &&
+      typeof body.allowSelfAssignUnassigned !== "boolean"
+    ) {
+      throw new BadRequestException("allowSelfAssignUnassigned must be a boolean.");
+    }
     const allowDeveloperAiRuns =
       typeof body?.allowDeveloperAiRuns === "boolean" ? body.allowDeveloperAiRuns : undefined;
+    const allowSelfAssignUnassigned =
+      typeof body?.allowSelfAssignUnassigned === "boolean"
+        ? body.allowSelfAssignUnassigned
+        : undefined;
 
-    const name = aiPolicyOnly ? undefined : requireProjectName(body?.name);
+    const name = policyOnly ? undefined : requireProjectName(body?.name);
     const description =
-      aiPolicyOnly || body?.description === undefined
+      policyOnly || body?.description === undefined
         ? undefined
         : optionalDescription(body?.description, 1000);
 
@@ -302,6 +826,7 @@ export class ProjectsService {
             ...(description !== undefined ? { description } : {}),
             ...(keyUpdate ? { key: keyUpdate } : {}),
             ...(allowDeveloperAiRuns !== undefined ? { allowDeveloperAiRuns } : {}),
+            ...(allowSelfAssignUnassigned !== undefined ? { allowSelfAssignUnassigned } : {}),
           },
         });
 
@@ -310,9 +835,9 @@ export class ProjectsService {
             organizationId: orgId,
             projectId,
             actorId: actorUserId,
-            action: aiPolicyOnly ? "PROJECT_AI_POLICY_UPDATED" : "PROJECT_UPDATED",
-            summary: aiPolicyOnly
-              ? `${allowDeveloperAiRuns ? "Enabled" : "Disabled"} project-wide AI execution for assigned developers on ${existing.name}`
+            action: policyOnly ? "PROJECT_POLICY_UPDATED" : "PROJECT_UPDATED",
+            summary: policyOnly
+              ? `Updated task/AI policy settings on ${existing.name}`
               : `Updated settings for project ${name ?? existing.name}`,
           },
         });
@@ -331,6 +856,7 @@ export class ProjectsService {
         });
       });
 
+      await this.attachRoleDefinitions([updated]);
       return toProjectDetailDto(updated, actorUserId, actorOrgRole);
     } catch (error) {
       if (isPrismaUniqueError(error)) {
@@ -400,34 +926,63 @@ export class ProjectsService {
     actorProjectRole: ProjectRole | null,
     orgId: string,
     projectId: string,
-    body: { userId?: unknown; role?: unknown; canRunAi?: unknown },
+    body: {
+      userId?: unknown;
+      role?: unknown;
+      roleKey?: unknown;
+      roleDefinitionId?: unknown;
+      canRunAi?: unknown;
+    },
   ): Promise<ProjectDetailDto> {
     if (typeof body?.userId !== "string" || !body.userId.trim()) {
       throw new BadRequestException("Member selection is required.");
-    }
-    if (body?.role !== "PROJECT_MANAGER" && body?.role !== "DEVELOPER") {
-      throw new BadRequestException("Project role must be PROJECT_MANAGER or DEVELOPER.");
     }
     if (body?.canRunAi !== undefined && typeof body.canRunAi !== "boolean") {
       throw new BadRequestException("canRunAi must be a boolean.");
     }
     const targetUserId = body.userId.trim();
-    const targetRole: ProjectRole = body.role;
-    const requestedCanRunAi =
-      targetRole === "PROJECT_MANAGER"
-        ? true
-        : typeof body?.canRunAi === "boolean"
-          ? body.canRunAi
-          : undefined;
+    const roleDefinitionId =
+      typeof body?.roleDefinitionId === "string" && body.roleDefinitionId.trim()
+        ? body.roleDefinitionId.trim()
+        : null;
 
     const project = await this.db.prisma.$transaction(async (tx) => {
+      const customDef =
+        roleDefinitionId && (tx.projectRoleDefinition ?? this.db.prisma.projectRoleDefinition)
+          ? await (tx.projectRoleDefinition ?? this.db.prisma.projectRoleDefinition).findFirst({
+              where: { id: roleDefinitionId, projectId },
+              select: { id: true, name: true, baseRole: true, capabilities: true },
+            })
+          : null;
+      if (roleDefinitionId && !customDef) {
+        throw new NotFoundException("Custom project role definition not found in this project.");
+      }
+
+      const spec = this.resolveTargetRoleSpec(body, customDef);
+      const isViewerOnly = spec.roleKey === "VIEWER" || !spec.capabilities.accessIde;
+      const requestedCanRunAi =
+        isViewerOnly
+          ? false
+          : spec.role === "PROJECT_MANAGER" || spec.capabilities.initiateAiRuns
+            ? true
+            : typeof body?.canRunAi === "boolean"
+              ? body.canRunAi
+              : undefined;
+
       const targetMembership = await tx.organizationMembership.findUnique({
         where: { organizationId_userId: { organizationId: orgId, userId: targetUserId } },
         include: { user: { select: { id: true, name: true, email: true } } },
       });
       const existingAssignment = await tx.projectRoleAssignment.findUnique({
         where: { projectId_userId: { projectId, userId: targetUserId } },
-        select: { role: true },
+        select: {
+          role: true,
+          roleKey: true,
+          roleLabel: true,
+          roleDefinitionId: true,
+          capabilities: true,
+          canRunAi: true,
+        },
       });
       const existingProject = await tx.project.findFirst({
         where: { id: projectId, organizationId: orgId },
@@ -441,30 +996,47 @@ export class ProjectsService {
         );
       }
 
+      const existingResolved = existingAssignment
+        ? resolveEffectiveProjectAssignment({
+            orgRole: "MEMBER",
+            assignment: existingAssignment,
+          })
+        : null;
+
       if (
         !canAssignProjectRole(
           actorOrgRole,
           actorProjectRole,
-          targetRole,
+          spec.role,
           existingAssignment?.role ?? null,
+          spec.capabilities,
+          existingResolved?.assignedCapabilities ?? null,
         )
       ) {
         throw new ForbiddenException(
-          "You do not have permission to assign or change this project role.",
+          "You do not have permission to assign or change this project role or capability set.",
         );
       }
 
       await tx.projectRoleAssignment.upsert({
         where: { projectId_userId: { projectId, userId: targetUserId } },
         update: {
-          role: targetRole,
+          role: spec.role,
+          roleKey: spec.roleKey,
+          roleLabel: spec.roleLabel,
+          roleDefinitionId: spec.roleDefinitionId,
+          capabilities: spec.capabilities as unknown as object,
           assignedById: actorUserId,
           ...(requestedCanRunAi !== undefined ? { canRunAi: requestedCanRunAi } : {}),
         },
         create: {
           projectId,
           userId: targetUserId,
-          role: targetRole,
+          role: spec.role,
+          roleKey: spec.roleKey,
+          roleLabel: spec.roleLabel,
+          roleDefinitionId: spec.roleDefinitionId,
+          capabilities: spec.capabilities as unknown as object,
           canRunAi: requestedCanRunAi ?? false,
           assignedById: actorUserId,
         },
@@ -477,7 +1049,7 @@ export class ProjectsService {
           projectId,
           actorId: actorUserId,
           action: "PROJECT_ROLE_UPDATED",
-          summary: `Assigned ${label} as ${targetRole === "PROJECT_MANAGER" ? "Project Manager" : "Developer"} on ${existingProject.name}`,
+          summary: `Assigned ${label} as ${spec.roleLabel} on ${existingProject.name}`,
         },
       });
 
@@ -495,6 +1067,7 @@ export class ProjectsService {
       });
     });
 
+    await this.attachRoleDefinitions([project]);
     return toProjectDetailDto(project, actorUserId, actorOrgRole);
   }
 
@@ -521,11 +1094,17 @@ export class ProjectsService {
         throw new NotFoundException("Project role assignment not found.");
       }
 
+      const existingCaps = existingAssignment.capabilities
+        ? normalizeCapabilitiesObject(existingAssignment.capabilities, CONTRIBUTOR_CAPABILITIES)
+        : null;
+      const isPrivilegedTarget =
+        existingAssignment.role === "PROJECT_MANAGER" ||
+        Boolean(existingCaps?.manageSettings) ||
+        Boolean(existingCaps?.manageTasks) ||
+        Boolean(existingCaps?.assignTasks);
+
       const isOrgAdmin = actorOrgRole === "OWNER" || actorOrgRole === "ADMIN";
-      if (
-        !isOrgAdmin &&
-        !(actorProjectRole === "PROJECT_MANAGER" && existingAssignment.role === "DEVELOPER")
-      ) {
+      if (!isOrgAdmin && !(actorProjectRole === "PROJECT_MANAGER" && !isPrivilegedTarget)) {
         throw new ForbiddenException("You cannot remove this project role assignment.");
       }
 

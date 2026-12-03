@@ -11,6 +11,11 @@ const { TasksService } = require("../dist/tasks/tasks.service");
 const { GitHubConfigService } = require("../dist/github/github-config.service");
 const { GitHubAppClientService } = require("../dist/github/github-app-client.service");
 const { GitHubService } = require("../dist/github/github.service");
+const {
+  normalizeGitHubAppSlug,
+  parseGitHubAppSlug,
+  validateEnvironment,
+} = require("../dist/config/environment");
 
 const { privateKey: TEST_PEM } = generateKeyPairSync("rsa", {
   modulusLength: 2048,
@@ -761,6 +766,7 @@ function createGitHubTestEnv(options = {}) {
 
   return {
     state,
+    prisma,
     authz,
     orgs,
     invitations,
@@ -916,7 +922,10 @@ test("Internal review comments, version staleness, separate decisions, task link
   const inv = await env.invitations.createInvitation("u_owner", "OWNER", org.id, { email: "dev@example.com", role: "MEMBER" });
   await env.invitations.acceptInvitation("u_dev", inv.token);
   const proj = await env.projects.createProject("u_owner", "OWNER", org.id, { name: "Platform", key: "PLT" });
-  const task = await env.tasks.createTask("u_owner", true, org.id, proj.id, { title: "Ship code review" });
+  const task = await env.tasks.createTask("u_owner", true, org.id, proj.id, {
+    title: "Ship code review",
+    assigneeId: "u_dev",
+  });
 
   const start = await env.github.startInstallSession("u_owner", org.id, proj.id);
   const stateParam = new URL(start.installUrl).searchParams.get("state");
@@ -1068,4 +1077,161 @@ test("Internal review comments, version staleness, separate decisions, task link
   const taskAfterDisconnect = await env.tasks.getTaskDetail(org.id, proj.id, task.id, "u_owner", true);
   assert.equal(taskAfterDisconnect.id, task.id);
   assert.equal(taskAfterDisconnect.linkedPullRequests.length, 0);
+});
+
+test("GitHub App slug validation, safe URL normalization, private key PEM formatting, and install URL/callback security", async () => {
+  // Valid bare slugs
+  assert.equal(normalizeGitHubAppSlug("devcollab-scorpion950"), "devcollab-scorpion950");
+  assert.equal(normalizeGitHubAppSlug("  DevCollab-App1 "), "devcollab-app1");
+
+  // Explicitly supported GitHub App URL formats normalize safely
+  assert.deepEqual(parseGitHubAppSlug("https://github.com/apps/devcollab-scorpion950"), {
+    slug: "devcollab-scorpion950",
+    normalizedFromUrl: true,
+  });
+  assert.deepEqual(
+    parseGitHubAppSlug("https://github.com/apps/devcollab-scorpion950/installations/new"),
+    { slug: "devcollab-scorpion950", normalizedFromUrl: true },
+  );
+  assert.deepEqual(
+    parseGitHubAppSlug("https://github.com/settings/apps/devcollab-scorpion950/"),
+    { slug: "devcollab-scorpion950", normalizedFromUrl: true },
+  );
+
+  // Reject malformed strings, accidental nested KEY=, wrong hosts, and arbitrary URLs
+  for (const bad of [
+    "GITHUB_APP_SLUG=devcollab-scorpion950",
+    "https%3A%2F%2Fgithub.com%2Fsettings%2Fapps%2Fdevcollab-scorpion950",
+    "http://github.com/apps/devcollab-scorpion950",
+    "https://evil.example.com/apps/devcollab-scorpion950",
+    "https://github.com/Scorpion950/DevCollab",
+    "https://github.com/apps/devcollab-scorpion950?foo=bar",
+    "-invalid-slug",
+    "invalid_slug_with_underscore",
+  ]) {
+    assert.throws(() => normalizeGitHubAppSlug(bad), /GITHUB_APP_SLUG/i);
+    assert.throws(
+      () => validateEnvironment({ PORT: 4000, GITHUB_APP_SLUG: bad }),
+      /GITHUB_APP_SLUG/i,
+    );
+  }
+
+  // Runtime GitHubConfigService and startInstallSession refuse malformed slug
+  const prevEnv = {
+    appId: process.env.GITHUB_APP_ID,
+    appSlug: process.env.GITHUB_APP_SLUG,
+    pem: process.env.GITHUB_APP_PRIVATE_KEY,
+  };
+  try {
+    process.env.GITHUB_APP_ID = "6040714";
+    process.env.GITHUB_APP_PRIVATE_KEY = `"${TEST_PEM.replace(/\n/g, "\\n")}"`;
+    process.env.GITHUB_APP_SLUG = "GITHUB_APP_SLUG=devcollab-scorpion950";
+
+    const badCfg = new GitHubConfigService();
+    const badStatus = badCfg.getStatus();
+    assert.equal(badStatus.configured, false);
+    assert.equal(badStatus.appSlug, null);
+    assert.ok(badStatus.missingFields.some((f) => f.includes("GITHUB_APP_SLUG")));
+    assert.throws(() => badCfg.requireAppCredentials(), /not configured/i);
+
+    // Valid slug + quoted escaped PEM parses cleanly and generates valid install URL
+    process.env.GITHUB_APP_SLUG = "https://github.com/settings/apps/devcollab-scorpion950";
+    const goodCfg = new GitHubConfigService();
+    const goodStatus = goodCfg.getStatus();
+    assert.equal(goodStatus.configured, true);
+    assert.equal(goodStatus.appSlug, "devcollab-scorpion950");
+
+    const env = createGitHubTestEnv();
+    env.seedUser("u_owner", "Owner", "owner@example.com");
+    env.seedUser("u_other", "Other", "other@example.com");
+    const org = await env.orgs.createOrganization("u_owner", { name: "Slug Test Org" });
+    const proj = await env.projects.createProject("u_owner", "OWNER", org.id, {
+      name: "Slug Repo",
+      key: "SLG",
+    });
+
+    // Wire real GitHubConfigService with normalized URL slug and mocked DB/authz
+    const ghClient = new GitHubAppClientService(goodCfg);
+    const ghService = new GitHubService({ prisma: env.prisma }, env.authz, goodCfg, ghClient);
+    const installStart = await ghService.startInstallSession("u_owner", org.id, proj.id);
+    assert.match(
+      installStart.installUrl,
+      /^https:\/\/github\.com\/apps\/devcollab-scorpion950\/installations\/new\?state=[^&/]+$/,
+    );
+
+    // Defensive check: even if requireAppCredentials returned an unsafe slug, startInstallSession refuses it
+    const poisonedService = new GitHubService(
+      { prisma: env.prisma },
+      env.authz,
+      {
+        requireAppCredentials: () => ({
+          appId: "6040714",
+          appSlug: "https://github.com/evil",
+          privateKey: goodCfg.requireAppCredentials().privateKey,
+          apiBaseUrl: "https://api.github.com",
+        }),
+      },
+      ghClient,
+    );
+    await assert.rejects(
+      () => poisonedService.startInstallSession("u_owner", org.id, proj.id),
+      /GITHUB_APP_SLUG is invalid/i,
+    );
+
+    // Replay, expiry, & actor binding on callback
+    const urlObj = new URL(installStart.installUrl);
+    const rawState = urlObj.searchParams.get("state");
+    assert.ok(rawState);
+
+    await assert.rejects(
+      () =>
+        ghService.completeInstallCallback("u_other", {
+          state: rawState,
+          setupAction: "cancel",
+        }),
+      /another user/i,
+    );
+
+    // Expired state fails cleanly
+    const expSession = await ghService.startInstallSession("u_owner", org.id, proj.id);
+    const expRawState = new URL(expSession.installUrl).searchParams.get("state");
+    for (const s of env.state.installSessions.values()) {
+      if (s.expiresAt > new Date() && s.consumedAt === null) {
+        s.expiresAt = new Date(Date.now() - 60_000);
+      }
+    }
+    // Restore original session expiry by recreating clean one, wait: keep rawState unexpired!
+    // Reset only the second session:
+    const sessions = [...env.state.installSessions.values()];
+    sessions[0].expiresAt = new Date(Date.now() + 600_000);
+    await assert.rejects(
+      () =>
+        ghService.completeInstallCallback("u_owner", {
+          state: expRawState,
+          setupAction: "cancel",
+        }),
+      /invalid or has expired/i,
+    );
+
+    const cancelRes = await ghService.completeInstallCallback("u_owner", {
+      state: rawState,
+      setupAction: "cancel",
+    });
+    assert.equal(cancelRes.status, "cancelled");
+    assert.equal(cancelRes.projectId, proj.id);
+
+    // Reusing consumed state fails (replay protection)
+    await assert.rejects(
+      () =>
+        ghService.completeInstallCallback("u_owner", {
+          state: rawState,
+          setupAction: "cancel",
+        }),
+      /already been used|invalid or has expired/i,
+    );
+  } finally {
+    process.env.GITHUB_APP_ID = prevEnv.appId;
+    process.env.GITHUB_APP_SLUG = prevEnv.appSlug;
+    process.env.GITHUB_APP_PRIVATE_KEY = prevEnv.pem;
+  }
 });

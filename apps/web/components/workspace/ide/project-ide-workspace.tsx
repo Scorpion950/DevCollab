@@ -58,17 +58,34 @@ import type {
   WorkspaceTreeEntryDto,
 } from "@devcollab/shared";
 import { Button } from "@/components/ui/button";
-import { CodeDiffViewer } from "../code-diff-viewer";
 import { ConfirmDialog } from "../confirm-dialog";
 import { formatDateTime, TaskPriorityBadge, TaskStatusBadge } from "../task-badges";
-import {
-  createCollabDocHandle,
-  type CollabDocHandle,
-  type RemoteCollabPeer,
-} from "./collab-client";
-import { IdeAiAssistantPanel } from "./ide-ai-assistant-panel";
-import { IdeCollabPanel } from "./ide-collab-panel";
+import type { CollabDocHandle, RemoteCollabPeer } from "./collab-client";
 import type { EditorSelectionRange } from "./monaco-code-editor";
+
+const DynamicCodeDiffViewer = dynamic(
+  () => import("../code-diff-viewer").then((m) => m.CodeDiffViewer),
+  {
+    ssr: false,
+    loading: () => <div className="ide-editor-placeholder">Loading diff viewer…</div>,
+  },
+);
+
+const DynamicIdeAiAssistantPanel = dynamic(
+  () => import("./ide-ai-assistant-panel").then((m) => m.IdeAiAssistantPanel),
+  {
+    ssr: false,
+    loading: () => <div className="field-hint">Loading AI Assistant…</div>,
+  },
+);
+
+const DynamicIdeCollabPanel = dynamic(
+  () => import("./ide-collab-panel").then((m) => m.IdeCollabPanel),
+  {
+    ssr: false,
+    loading: () => <div className="field-hint">Loading Collaboration panel…</div>,
+  },
+);
 
 const DynamicMonacoEditor = dynamic(
   () => import("./monaco-code-editor").then((m) => m.MonacoCodeEditor),
@@ -357,8 +374,12 @@ export function ProjectIdeWorkspace({
   }, [projectId, activeCollabSession, selectedWorkspaceId]);
 
   useEffect(() => {
-    void loadCollabSessions();
-  }, [loadCollabSessions]);
+    const delay = rightTab === "collab" ? 0 : 350;
+    const timer = window.setTimeout(() => {
+      void loadCollabSessions();
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [loadCollabSessions, rightTab]);
 
   const refreshActiveCollabSession = useCallback(
     async (sessionId: string) => {
@@ -447,19 +468,32 @@ export function ProjectIdeWorkspace({
     }
 
     const cacheKey = `${activeCollabSession.id}::${activeFilePathForCollab}`;
-    let handle = collabHandlesRef.current.get(cacheKey);
-    if (!handle) {
-      const currentTabContent =
-        tabsRef.current.find(
-          (t): t is FileTab => t.kind === "file" && t.path === activeFilePathForCollab,
-        )?.content ?? "";
-      const sessionId = activeCollabSession.id;
-      const filePath = activeFilePathForCollab;
-      handle = createCollabDocHandle({
+    const existingHandle = collabHandlesRef.current.get(cacheKey);
+    if (existingHandle) {
+      for (const h of collabHandlesRef.current.values()) {
+        h.updateActiveFile(activeFilePathForCollab);
+      }
+      setActiveDocHandle(existingHandle);
+      setActiveDocKey(existingHandle.docKey || activeFilePathForCollab);
+      return;
+    }
+
+    let cancelled = false;
+    const currentTabContent =
+      tabsRef.current.find(
+        (t): t is FileTab => t.kind === "file" && t.path === activeFilePathForCollab,
+      )?.content ?? "";
+    const sessionId = activeCollabSession.id;
+    const filePath = activeFilePathForCollab;
+    const initialRole = activeCollabSession.myRole ?? "VIEWER";
+
+    void import("./collab-client").then(({ createCollabDocHandle }) => {
+      if (cancelled) return;
+      const handle = createCollabDocHandle({
         sessionId,
         filePath,
         initialContent: currentTabContent,
-        initialRole: activeCollabSession.myRole ?? "VIEWER",
+        initialRole,
         callbacks: {
           fetchTicket: async () => {
             const res = await fetch(
@@ -519,13 +553,16 @@ export function ProjectIdeWorkspace({
         },
       });
       collabHandlesRef.current.set(cacheKey, handle);
-    }
+      for (const h of collabHandlesRef.current.values()) {
+        h.updateActiveFile(activeFilePathForCollab);
+      }
+      setActiveDocHandle(handle);
+      setActiveDocKey(handle.docKey || activeFilePathForCollab);
+    });
 
-    for (const h of collabHandlesRef.current.values()) {
-      h.updateActiveFile(activeFilePathForCollab);
-    }
-    setActiveDocHandle(handle);
-    setActiveDocKey(handle.docKey || activeFilePathForCollab);
+    return () => {
+      cancelled = true;
+    };
   }, [
     projectId,
     selectedWorkspaceId,
@@ -2062,7 +2099,7 @@ export function ProjectIdeWorkspace({
                     <GitCompare size={15} />
                     <span>{activeTab.badgeText}</span>
                   </div>
-                  <CodeDiffViewer
+                  <DynamicCodeDiffViewer
                     files={activeTab.files}
                     truncatedResponse={false}
                     comments={[]}
@@ -2234,7 +2271,7 @@ export function ProjectIdeWorkspace({
 
                 <div className="ide-right-scroll form-stack" style={{ gap: ".85rem" }}>
                   {rightTab === "assistant" && (
-                    <IdeAiAssistantPanel
+                    <DynamicIdeAiAssistantPanel
                       projectId={projectId}
                       workspaceId={selectedWorkspace.id}
                       canWriteWorkspace={
@@ -2281,7 +2318,7 @@ export function ProjectIdeWorkspace({
                   )}
 
                   {rightTab === "collab" && (
-                    <IdeCollabPanel
+                    <DynamicIdeCollabPanel
                       activeSession={activeCollabSession}
                       sessions={collabSessions}
                       remotePeers={remotePeers}

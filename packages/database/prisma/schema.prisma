@@ -58,6 +58,7 @@ model User {
   updatedAiBudgets        AiBudgetConfig[]         @relation("AiBudgetUpdater")
   aiBudgetAuditEvents     AiBudgetAuditEvent[]     @relation("AiBudgetAuditActor")
   organizationCompletionRecords OrganizationCompletionRecord[] @relation("OrganizationCompletionCreator")
+  createdRoleDefinitions  ProjectRoleDefinition[]  @relation("ProjectRoleDefinitionCreator")
 }
 model Account {
   userId String
@@ -245,15 +246,17 @@ model Project {
   slug            String
   description     String?                 @db.Text
   status                ProjectStatus           @default(ACTIVE)
-  nextTaskNumber        Int                     @default(1)
-  allowDeveloperAiRuns  Boolean                 @default(false)
-  createdById           String?
+  nextTaskNumber             Int                     @default(1)
+  allowDeveloperAiRuns       Boolean                 @default(false)
+  allowSelfAssignUnassigned  Boolean                 @default(false)
+  createdById                String?
   archivedAt            DateTime?
   createdAt             DateTime                @default(now())
   updatedAt             DateTime                @updatedAt
   organization          Organization            @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   createdBy             User?                   @relation("ProjectCreator", fields: [createdById], references: [id], onDelete: SetNull)
   roleAssignments       ProjectRoleAssignment[]
+  roleDefinitions       ProjectRoleDefinition[]
   auditLogs             OrganizationAuditLog[]
   tasks                 Task[]
   taskActivities        TaskActivity[]
@@ -281,22 +284,49 @@ model Project {
   @@index([organizationId, status])
 }
 
-model ProjectRoleAssignment {
-  id           String      @id @default(cuid())
+model ProjectRoleDefinition {
+  id           String                  @id @default(cuid())
   projectId    String
-  userId       String
-  role         ProjectRole @default(DEVELOPER)
-  canRunAi     Boolean     @default(false)
-  assignedById String?
-  createdAt    DateTime    @default(now())
-  updatedAt    DateTime    @updatedAt
-  project      Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  user         User        @relation("ProjectAssignee", fields: [userId], references: [id], onDelete: Cascade)
-  assignedBy   User?       @relation("ProjectAssigner", fields: [assignedById], references: [id], onDelete: SetNull)
+  name         String
+  slug         String
+  description  String?                 @db.Text
+  templateKey  String                  @default("CUSTOM")
+  baseRole     ProjectRole             @default(DEVELOPER)
+  capabilities Json
+  isSystem     Boolean                 @default(false)
+  createdById  String?
+  createdAt    DateTime                @default(now())
+  updatedAt    DateTime                @updatedAt
+  project      Project                 @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdBy    User?                   @relation("ProjectRoleDefinitionCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  assignments  ProjectRoleAssignment[]
+
+  @@unique([projectId, slug])
+  @@index([projectId])
+}
+
+model ProjectRoleAssignment {
+  id               String                 @id @default(cuid())
+  projectId        String
+  userId           String
+  role             ProjectRole            @default(DEVELOPER)
+  roleKey          String?
+  roleLabel        String?
+  roleDefinitionId String?
+  capabilities     Json?
+  canRunAi         Boolean                @default(false)
+  assignedById     String?
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+  project          Project                @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user             User                   @relation("ProjectAssignee", fields: [userId], references: [id], onDelete: Cascade)
+  assignedBy       User?                  @relation("ProjectAssigner", fields: [assignedById], references: [id], onDelete: SetNull)
+  roleDefinition   ProjectRoleDefinition? @relation(fields: [roleDefinitionId], references: [id], onDelete: SetNull)
 
   @@unique([projectId, userId])
   @@index([userId])
   @@index([projectId, role])
+  @@index([roleDefinitionId])
 }
 
 model OrganizationAuditLog {

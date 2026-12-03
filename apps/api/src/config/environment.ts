@@ -53,6 +53,108 @@ function readOrigin(value: string): string {
   return url.origin;
 }
 
+export const GITHUB_APP_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+
+export interface ParsedGitHubAppSlug {
+  slug?: string;
+  normalizedFromUrl?: boolean;
+  error?: string;
+}
+
+export function isValidStrictGitHubAppSlug(value: unknown): value is string {
+  return typeof value === "string" && GITHUB_APP_SLUG_RE.test(value);
+}
+
+/**
+ * Validates GITHUB_APP_SLUG and safely extracts the bare slug only from explicitly
+ * supported GitHub App URL formats. Rejects nested KEY= prefixes, URL-encoded junk,
+ * non-GitHub hosts, arbitrary paths, and malformed slugs.
+ */
+export function parseGitHubAppSlug(raw: unknown): ParsedGitHubAppSlug {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== "string") {
+    return { error: "GITHUB_APP_SLUG must be a string value." };
+  }
+  let cleaned = raw.trim();
+  if (!cleaned) return {};
+  if (
+    (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'"))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  if (!cleaned) return {};
+
+  if (cleaned.includes("=")) {
+    return {
+      error:
+        'GITHUB_APP_SLUG must be only the bare app slug (e.g. "devcollab-scorpion950"), not a "KEY=..." assignment or query string.',
+    };
+  }
+
+  const lower = cleaned.toLowerCase();
+  if (GITHUB_APP_SLUG_RE.test(lower)) {
+    return { slug: lower, normalizedFromUrl: false };
+  }
+
+  if (/^https?:\/\//i.test(cleaned)) {
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(cleaned);
+    } catch {
+      return { error: "GITHUB_APP_SLUG is not a valid URL or GitHub App slug." };
+    }
+    if (parsedUrl.protocol !== "https:") {
+      return {
+        error:
+          'GITHUB_APP_SLUG URL must use https:// (or specify the bare slug directly, e.g. "devcollab-scorpion950").',
+      };
+    }
+    const host = parsedUrl.hostname.toLowerCase();
+    if (host !== "github.com" && host !== "www.github.com") {
+      return {
+        error:
+          "GITHUB_APP_SLUG URL must belong to https://github.com/apps/<slug> or https://github.com/settings/apps/<slug>.",
+      };
+    }
+    if (parsedUrl.port || parsedUrl.username || parsedUrl.password || parsedUrl.search || parsedUrl.hash) {
+      return {
+        error:
+          "GITHUB_APP_SLUG URL cannot include credentials, port numbers, query parameters, or fragments.",
+      };
+    }
+    const pathname = parsedUrl.pathname.replace(/\/+$/, "");
+    const match =
+      /^\/apps\/([^/]+)$/.exec(pathname) ??
+      /^\/apps\/([^/]+)\/installations\/new$/.exec(pathname) ??
+      /^\/settings\/apps\/([^/]+)$/.exec(pathname);
+    if (!match?.[1]) {
+      return {
+        error:
+          "Unsupported GitHub URL for GITHUB_APP_SLUG. Supported formats: https://github.com/apps/<slug>, https://github.com/apps/<slug>/installations/new, or https://github.com/settings/apps/<slug>.",
+      };
+    }
+    const candidate = match[1].toLowerCase();
+    if (!GITHUB_APP_SLUG_RE.test(candidate)) {
+      return { error: "Extracted GitHub App slug from URL is invalid." };
+    }
+    return { slug: candidate, normalizedFromUrl: true };
+  }
+
+  return {
+    error:
+      'Invalid GITHUB_APP_SLUG format. Expected a bare lowercase GitHub App slug (letters, digits, hyphens, e.g. "devcollab-scorpion950") or a recognized https://github.com/apps/<slug> URL.',
+  };
+}
+
+export function normalizeGitHubAppSlug(raw: unknown): string | undefined {
+  const parsed = parseGitHubAppSlug(raw);
+  if (parsed.error) {
+    throw new Error(parsed.error);
+  }
+  return parsed.slug;
+}
+
 export function normalizePrivateKeyPem(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
   let cleaned = raw.trim();
@@ -82,10 +184,16 @@ export function validateEnvironment(env: Record<string, unknown>): AppConfigurat
     typeof env.GITHUB_APP_ID === "string" && env.GITHUB_APP_ID.trim()
       ? env.GITHUB_APP_ID.trim()
       : undefined;
-  const appSlug =
-    typeof env.GITHUB_APP_SLUG === "string" && env.GITHUB_APP_SLUG.trim()
-      ? env.GITHUB_APP_SLUG.trim()
-      : undefined;
+  const parsedSlug = parseGitHubAppSlug(env.GITHUB_APP_SLUG);
+  if (parsedSlug.error) {
+    throw new Error(parsedSlug.error);
+  }
+  if (parsedSlug.normalizedFromUrl && parsedSlug.slug) {
+    console.warn(
+      `[Config] Normalized GITHUB_APP_SLUG from a GitHub URL to bare slug "${parsedSlug.slug}". Update GITHUB_APP_SLUG to the bare slug value.`,
+    );
+  }
+  const appSlug = parsedSlug.slug;
   const privateKey = normalizePrivateKeyPem(env.GITHUB_APP_PRIVATE_KEY);
   const webhookSecret =
     typeof env.GITHUB_WEBHOOK_SECRET === "string" && env.GITHUB_WEBHOOK_SECRET.trim()

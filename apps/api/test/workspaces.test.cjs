@@ -322,6 +322,7 @@ function createWorkspacesTestEnv(options = {}) {
     projectId: "proj1",
     identifier: "COR-001",
     title: "Implement cache",
+    assigneeId: "u_dev1",
     archivedAt: null,
   });
   state.agentRuns.set("run1", {
@@ -372,7 +373,15 @@ test("Workspace single-user isolation, unassigned member block, lifecycle snapsh
   assert.equal(ws.storageMode, "EPHEMERAL");
   assert.match(ws.storageWarning, /Ephemeral worker storage/);
 
-  // Dev2 CANNOT access Dev1's single-user workspace
+  // Dev2 CANNOT access Dev1's single-user workspace or bind a new workspace to Dev1's task
+  await assert.rejects(
+    () =>
+      env.service.createWorkspace("u_dev2", "org1", "proj1", dev2Ctx.projectContext, {
+        name: "dev2-hijack",
+        taskId: "task1",
+      }),
+    /restricted to the task assignee/,
+  );
   await assert.rejects(
     () => env.service.getWorkspaceDetail("u_dev2", "org1", "proj1", ws.id, dev2Ctx.projectContext),
     /belongs to another team member/,

@@ -5,7 +5,12 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import type { OrganizationMemberDto, OrganizationRole } from "@devcollab/shared";
+import type {
+  OrganizationMemberDto,
+  OrganizationMemberProjectRefDto,
+  OrganizationRole,
+} from "@devcollab/shared";
+import { resolveEffectiveProjectAssignment } from "../authorization/authorization.constants";
 import {
   canChangeOrganizationRole,
   canRemoveOrganizationMember,
@@ -18,14 +23,72 @@ export class MembershipsService {
   constructor(private readonly db: DatabaseService) {}
 
   async listMembers(orgId: string): Promise<OrganizationMemberDto[]> {
-    const members = await this.db.prisma.organizationMembership.findMany({
-      where: { organizationId: orgId, status: "ACTIVE" },
-      orderBy: [{ role: "asc" }, { joinedAt: "asc" }],
-      include: {
-        user: { select: { id: true, name: true, email: true, image: true } },
-      },
-    });
-    return members.map(toOrganizationMemberDto);
+    const [members, projectRoles] = await Promise.all([
+      this.db.prisma.organizationMembership.findMany({
+        where: { organizationId: orgId, status: "ACTIVE" },
+        orderBy: [{ role: "asc" }, { joinedAt: "asc" }],
+        include: {
+          user: { select: { id: true, name: true, email: true, image: true } },
+        },
+      }),
+      this.db.prisma.projectRoleAssignment?.findMany
+        ? this.db.prisma.projectRoleAssignment.findMany({
+            where: { project: { organizationId: orgId, status: "ACTIVE" } },
+            select: {
+              userId: true,
+              role: true,
+              roleKey: true,
+              roleLabel: true,
+              roleDefinitionId: true,
+              capabilities: true,
+              canRunAi: true,
+              project: { select: { id: true, name: true, key: true } },
+            },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const roleDefsById = new Map<
+      string,
+      { id: string; name: string; baseRole: "PROJECT_MANAGER" | "DEVELOPER"; capabilities: unknown }
+    >();
+    const defIds = [
+      ...new Set(projectRoles.map((r) => r.roleDefinitionId).filter((id): id is string => Boolean(id))),
+    ];
+    if (defIds.length > 0 && this.db.prisma.projectRoleDefinition?.findMany) {
+      const defs = await this.db.prisma.projectRoleDefinition.findMany({
+        where: { id: { in: defIds } },
+        select: { id: true, name: true, baseRole: true, capabilities: true },
+      });
+      for (const d of defs) roleDefsById.set(d.id, d);
+    }
+
+    const byUser = new Map<string, OrganizationMemberProjectRefDto[]>();
+    for (const r of projectRoles) {
+      if (!r.project) continue;
+      const roleDef = r.roleDefinitionId ? (roleDefsById.get(r.roleDefinitionId) ?? null) : null;
+      const resolved = resolveEffectiveProjectAssignment({
+        orgRole: "MEMBER",
+        assignment: { ...r, roleDefinition: roleDef },
+      });
+      const list = byUser.get(r.userId) ?? [];
+      list.push({
+        projectId: r.project.id,
+        projectName: r.project.name,
+        projectKey: r.project.key,
+        role: r.role,
+        roleKey: resolved.roleKey ?? "SOFTWARE_DEVELOPER",
+        roleLabel: resolved.roleLabel ?? (r.role === "PROJECT_MANAGER" ? "Project Manager" : "Developer"),
+      });
+      byUser.set(r.userId, list);
+    }
+
+    return members.map((member) =>
+      toOrganizationMemberDto({
+        ...member,
+        projectAssignments: byUser.get(member.userId) ?? [],
+      }),
+    );
   }
 
   async updateRole(

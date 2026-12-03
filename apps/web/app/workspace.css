@@ -373,11 +373,16 @@
 .app-main {
   width: 100%;
   max-width: 76rem;
+  min-width: 0;
   margin-inline: auto;
   padding: clamp(1.25rem, 3vw, 2.4rem);
   display: grid;
   gap: 1.75rem;
   align-content: start;
+}
+
+.app-main > * {
+  min-width: 0;
 }
 
 .page-header {
@@ -441,8 +446,15 @@
   color: var(--sage-ink);
 }
 
+.badge-neutral {
+  border-color: var(--strong-border);
+  background: var(--well);
+  color: var(--muted-foreground);
+}
+
 /* Cards, Stats, Grids */
 .app-card {
+  min-width: 0;
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
@@ -498,6 +510,10 @@
   grid-template-columns: 1.35fr 1fr;
   gap: 1.25rem;
   align-items: start;
+}
+
+.panel-grid > * {
+  min-width: 0;
 }
 
 .card-grid {
@@ -562,7 +578,9 @@
 /* Tables & Lists */
 .data-table-wrap {
   width: 100%;
+  min-width: 0;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .data-table {
@@ -579,9 +597,11 @@
   text-transform: uppercase;
   letter-spacing: .09em;
   color: var(--muted-foreground);
+  white-space: nowrap;
 }
 
 .data-table td {
+  min-width: 0;
   padding: .85rem .75rem;
   border-bottom: 1px solid var(--border);
   vertical-align: middle;
@@ -589,6 +609,10 @@
 
 .data-table tr:last-child td {
   border-bottom: 0;
+}
+
+.data-table td:first-child .member-cell {
+  min-width: 12.5rem;
 }
 
 .member-cell {
@@ -601,20 +625,19 @@
 .member-cell-text {
   min-width: 0;
   display: grid;
+  gap: .1rem;
 }
 
 .member-cell-text strong {
   font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .member-cell-text small {
   color: var(--muted-foreground);
   font-family: var(--mono-font);
   font-size: .75rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .activity-list {
@@ -652,6 +675,7 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1rem;
+  align-items: start;
 }
 
 .field-group {
@@ -659,6 +683,7 @@
   gap: .4rem;
   font-size: .9rem;
   font-weight: 550;
+  align-content: start;
 }
 
 .field-hint {
@@ -842,6 +867,12 @@
   display: none;
 }
 
+@media (max-width: 1024px) {
+  .panel-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (max-width: 960px) {
   .app-shell {
     grid-template-columns: 1fr;
@@ -872,10 +903,6 @@
   .sidebar-close,
   .mobile-drawer-btn {
     display: grid;
-  }
-
-  .panel-grid {
-    grid-template-columns: 1fr;
   }
 }
 
@@ -940,12 +967,30 @@
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
+  min-width: 0;
+}
+
+.task-toolbar-primary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .6rem;
+  flex: 1 1 20rem;
+  min-width: 0;
+}
+
+.toolbar-filter-toggle {
+  display: none;
+}
+
+.task-toolbar-secondary {
+  display: contents;
 }
 
 .task-search-wrap {
   position: relative;
-  flex: 1 1 15rem;
-  min-width: 12rem;
+  flex: 1 1 14rem;
+  min-width: min(100%, 10rem);
 }
 
 .task-search-icon {
@@ -970,12 +1015,22 @@
   font-size: .84rem;
 }
 
+.kanban-board-scroll {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: .5rem;
+}
+
 .kanban-board {
   display: grid;
   grid-template-columns: repeat(5, minmax(15.25rem, 1fr));
   gap: .85rem;
-  overflow-x: auto;
-  padding-bottom: .5rem;
+  min-width: 100%;
+  width: max-content;
   align-items: start;
 }
 
@@ -1404,6 +1459,23 @@
 
   .task-cards-mobile {
     display: grid;
+  }
+
+  .toolbar-filter-toggle {
+    display: inline-flex;
+  }
+
+  .task-toolbar-secondary {
+    display: none;
+    width: 100%;
+    flex-wrap: wrap;
+    gap: .55rem;
+    padding-top: .6rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .task-toolbar-secondary[data-expanded="true"] {
+    display: flex;
   }
 
   .toolbar-select {
@@ -2599,11 +2671,189 @@ tr:hover .diff-add-comment-btn,
   align-items: end;
 }
 
-.field-group {
+.analytics-form-grid .field-group {
   display: grid;
   gap: .28rem;
   font-size: .78rem;
   color: var(--muted-foreground);
+}
+
+/* Modals, Roles, Shared Tasks & Overflow Action Menus */
+.modal-panel {
+  width: min(100%, 34rem);
+  max-height: min(90svh, 54rem);
+  overflow-y: auto;
+  background: var(--card);
+  color: var(--foreground);
+  border: 1px solid var(--strong-border);
+  border-radius: var(--radius-panel);
+  padding: clamp(1.1rem, 2.5vw, 1.5rem);
+  display: grid;
+  gap: 1rem;
+  box-shadow: 0 24px 48px rgba(0, 0, 0, .35);
+}
+
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 2.15rem;
+  height: 2.15rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--well);
+  color: var(--muted-foreground);
+  transition: background-color .15s ease, color .15s ease, border-color .15s ease;
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--surface);
+  color: var(--foreground);
+  border-color: var(--strong-border);
+}
+
+.search-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.search-input-icon {
+  position: absolute;
+  left: .8rem;
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+
+.search-input-padded {
+  padding-left: 2.2rem;
+}
+
+.shared-tasks-filter-grid {
+  display: grid;
+  grid-template-columns: minmax(12rem, 1.6fr) repeat(auto-fit, minmax(9.5rem, 1fr));
+  gap: .85rem;
+  align-items: end;
+}
+
+.role-assign-form {
+  display: grid;
+  grid-template-columns: minmax(11rem, 1.25fr) minmax(11rem, 1.25fr) auto;
+  gap: .85rem;
+  align-items: end;
+}
+
+.role-assign-submit {
+  display: flex;
+  align-items: flex-end;
+}
+
+.custom-role-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem 1rem;
+  padding: .85rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--well);
+}
+
+.capability-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14.5rem), 1fr));
+  gap: .6rem;
+}
+
+.capability-item {
+  display: flex;
+  align-items: flex-start;
+  gap: .55rem;
+  padding: .65rem .75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--well);
+  font-size: .84rem;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: border-color .15s ease, background-color .15s ease;
+}
+
+.capability-item:has(input:checked) {
+  border-color: color-mix(in srgb, var(--accent-ink) 40%, var(--border));
+  background: color-mix(in srgb, var(--accent-ink) 7%, var(--well));
+}
+
+.capability-item:has(input:disabled) {
+  opacity: .68;
+  cursor: not-allowed;
+}
+
+.kanban-card-restricted {
+  opacity: .92;
+  background: color-mix(in srgb, var(--well) 70%, var(--card));
+}
+
+.kanban-card-title-locked,
+.task-link-restricted {
+  cursor: default;
+  color: var(--muted-foreground);
+}
+
+.action-overflow-wrap {
+  position: relative;
+}
+
+.action-overflow-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + .35rem);
+  min-width: 12.25rem;
+  padding: .35rem;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--strong-border);
+  background: var(--card);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, .28);
+  z-index: 50;
+  display: grid;
+  gap: .2rem;
+}
+
+.action-overflow-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  padding: .5rem .65rem;
+  border-radius: var(--radius);
+  font-size: .84rem;
+  font-weight: 500;
+  color: var(--foreground);
+  text-align: left;
+  transition: background-color .14s ease, color .14s ease;
+}
+
+.action-overflow-item:hover:not(:disabled) {
+  background: var(--surface);
+  color: var(--accent-ink);
+}
+
+.action-overflow-item:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+
+@media (max-width: 820px) {
+  .role-assign-form,
+  .shared-tasks-filter-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .role-assign-submit {
+    justify-content: flex-start;
+  }
 }
 
 .sr-only {

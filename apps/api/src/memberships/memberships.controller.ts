@@ -23,7 +23,6 @@ export class MembershipsController {
   constructor(private readonly memberships: MembershipsService) {}
 
   @Get("members")
-  @RequireOrgRoles("OWNER", "ADMIN")
   @Header("Cache-Control", "private, no-store")
   async list(@Param("orgId") orgId: string) {
     return this.memberships.listMembers(orgId);

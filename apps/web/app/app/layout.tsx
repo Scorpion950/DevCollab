@@ -29,6 +29,7 @@ export default async function WorkspaceLayout({ children }: { children: ReactNod
           organizations={bootstrap.organizations}
           activeOrganization={bootstrap.activeOrganization}
           managedProjects={bootstrap.managedProjects}
+          permissionsVersion={bootstrap.permissionsVersion}
         >
           {children}
         </AppShell>

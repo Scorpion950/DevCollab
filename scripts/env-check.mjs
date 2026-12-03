@@ -58,6 +58,69 @@ function isValidPostgresUrl(value) {
   }
 }
 
+function checkPostgresSslSetting(value, label, warnings) {
+  try {
+    const u = new URL(value);
+    const host = u.hostname.toLowerCase();
+    const isLocal = host === "localhost" || host === "127.0.0.1" || host === "::1";
+    const sslmode = (u.searchParams.get("sslmode") || "").toLowerCase();
+    const compat = (u.searchParams.get("uselibpqcompat") || "").toLowerCase() === "true";
+    if (!isLocal && !compat && ["prefer", "require", "verify-ca"].includes(sslmode)) {
+      warnings.push(
+        `${label}: sslmode=${sslmode} triggers pg-connection-string deprecation warnings; use sslmode=verify-full for Neon connections.`,
+      );
+    }
+  } catch {
+    // URL errors handled separately
+  }
+}
+
+const GITHUB_APP_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+
+function validateGitHubAppSlug(raw) {
+  const cleaned = String(raw || "").trim().replace(/^(['"])(.*)\1$/, "$2").trim();
+  if (!cleaned) return {};
+  if (cleaned.includes("=")) {
+    return {
+      error:
+        'GITHUB_APP_SLUG must be only the bare app slug (e.g. "devcollab-scorpion950"), not a "KEY=..." assignment.',
+    };
+  }
+  const lower = cleaned.toLowerCase();
+  if (GITHUB_APP_SLUG_RE.test(lower)) {
+    return { slug: lower, normalizedFromUrl: false };
+  }
+  if (/^https?:\/\//i.test(cleaned)) {
+    try {
+      const parsedUrl = new URL(cleaned);
+      const host = parsedUrl.hostname.toLowerCase();
+      if (parsedUrl.protocol !== "https:" || (host !== "github.com" && host !== "www.github.com")) {
+        return {
+          error:
+            "GITHUB_APP_SLUG URL must be https://github.com/apps/<slug> or https://github.com/settings/apps/<slug>.",
+        };
+      }
+      if (parsedUrl.port || parsedUrl.username || parsedUrl.password || parsedUrl.search || parsedUrl.hash) {
+        return { error: "GITHUB_APP_SLUG URL cannot contain query parameters, hashes, ports, or credentials." };
+      }
+      const pathname = parsedUrl.pathname.replace(/\/+$/, "");
+      const m =
+        /^\/apps\/([^/]+)$/.exec(pathname) ||
+        /^\/apps\/([^/]+)\/installations\/new$/.exec(pathname) ||
+        /^\/settings\/apps\/([^/]+)$/.exec(pathname);
+      if (m?.[1] && GITHUB_APP_SLUG_RE.test(m[1].toLowerCase())) {
+        return { slug: m[1].toLowerCase(), normalizedFromUrl: true };
+      }
+    } catch {
+      return { error: "GITHUB_APP_SLUG is not a valid URL or GitHub App slug." };
+    }
+  }
+  return {
+    error:
+      'Invalid GITHUB_APP_SLUG format. Set only the bare slug (e.g. "devcollab-scorpion950") or a supported https://github.com/apps/<slug> URL.',
+  };
+}
+
 function isValidHttpUrl(value) {
   try {
     const u = new URL(value);
@@ -233,10 +296,19 @@ const googleConfigured = Boolean(webEnv.map.get("AUTH_GOOGLE_ID") && webEnv.map.
 const githubOauthConfigured = Boolean(webEnv.map.get("AUTH_GITHUB_ID") && webEnv.map.get("AUTH_GITHUB_SECRET"));
 
 const ghId = apiEnv.map.get("GITHUB_APP_ID") || "";
-const ghSlug = apiEnv.map.get("GITHUB_APP_SLUG") || "";
+const ghSlugRaw = apiEnv.map.get("GITHUB_APP_SLUG") || "";
+const ghSlugParsed = validateGitHubAppSlug(ghSlugRaw);
+if (ghSlugParsed.error) {
+  errors.push(`apps/api/.env: ${ghSlugParsed.error}`);
+} else if (ghSlugParsed.normalizedFromUrl && ghSlugParsed.slug) {
+  warnings.push(
+    `apps/api/.env: GITHUB_APP_SLUG contains a full GitHub URL; update it to the bare slug "${ghSlugParsed.slug}".`,
+  );
+}
+const ghSlug = ghSlugParsed.slug || "";
 const ghPemRaw = (apiEnv.map.get("GITHUB_APP_PRIVATE_KEY") || "").replace(/\\n/g, "\n").trim();
 let ghAppStatus = "not configured (optional manual external setup)";
-if (ghId || ghSlug || ghPemRaw) {
+if (ghId || ghSlugRaw || ghPemRaw) {
   let pemValid = false;
   if (ghPemRaw) {
     try {
@@ -246,17 +318,30 @@ if (ghId || ghSlug || ghPemRaw) {
       pemValid = false;
     }
   }
-  if (ghId && ghSlug && pemValid) {
+  if (ghId && ghSlug && !ghSlugParsed.error && pemValid) {
     ghAppStatus = "configured";
   } else {
-    warnings.push("GitHub App configuration is incomplete or private key PEM is invalid.");
+    warnings.push("GitHub App configuration is incomplete or invalid (check ID, slug, or private key PEM).");
     ghAppStatus = "partially configured (invalid/missing fields)";
   }
 }
 
+checkPostgresSslSetting(dbEnv.map.get("DIRECT_URL") || "", "packages/database/.env DIRECT_URL", warnings);
+checkPostgresSslSetting(dbEnv.map.get("DATABASE_URL") || "", "packages/database/.env DATABASE_URL", warnings);
+checkPostgresSslSetting(webEnv.map.get("DATABASE_URL") || "", "apps/web/.env.local DATABASE_URL", warnings);
+checkPostgresSslSetting(apiEnv.map.get("DATABASE_URL") || "", "apps/api/.env DATABASE_URL", warnings);
+checkPostgresSslSetting(workerEnv.map.get("DATABASE_URL") || "", "apps/worker/.env DATABASE_URL", warnings);
+
 const aiProv = apiEnv.map.get("AI_PROVIDER") || "";
 const aiModel = apiEnv.map.get("AI_MODEL") || "";
 const aiKey = apiEnv.map.get("AI_API_KEY") || "";
+for (const key of ["AI_PROVIDER", "AI_MODEL", "AI_API_KEY"]) {
+  if (workerEnv.exists && workerEnv.map.has(key) && workerEnv.map.get(key) === "" && apiEnv.map.get(key)) {
+    warnings.push(
+      `apps/worker/.env defines an empty ${key}= override that blanks out apps/api/.env's value when running worker locally.`,
+    );
+  }
+}
 let aiStatus = "not configured (optional manual external setup)";
 if (aiProv || aiModel || aiKey) {
   if (aiProv && aiModel && aiKey) {

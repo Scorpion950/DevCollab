@@ -318,6 +318,13 @@ test("Brick 4 E2E + Brick 3 regressions: tasks, Kanban, detail, comments, activi
     assert.match(memberManageHtml, /Project management restricted|restricted/i);
     assert.doesNotMatch(memberManageHtml, /Archive project/i);
 
+    // Assign Software Developer project role to memberId in ProjA
+    const assignDevRes = await apiJson(ownerId, `/organizations/${orgAId}/projects/${projAId}/roles`, {
+      method: "PUT",
+      body: { userId: memberId, role: "DEVELOPER" },
+    });
+    assert.equal(assignDevRes.status, 200);
+
     // 6. Task Creation through Next.js BFF + Atomic Identifiers
     const tomorrowIso = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
     const yesterdayIso = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
@@ -340,8 +347,17 @@ test("Brick 4 E2E + Brick 3 regressions: tasks, Kanban, detail, comments, activi
     assert.equal(t1.status, "BACKLOG");
     assert.equal(t1.priority, "URGENT");
 
-    // Member creates ATLA-002 assigned to themselves
-    const t2Res = await bffJson(memberJar, `/api/workspace/projects/${projAId}/tasks`, {
+    // Plain developer without manageTasks cannot create or open unassigned restricted tasks
+    const devCreateAttempt = await bffJson(memberJar, `/api/workspace/projects/${projAId}/tasks`, {
+      method: "POST",
+      body: { title: "Unauthorized dev task" },
+    });
+    assert.equal(devCreateAttempt.status, 403);
+    const devReadUnassigned = await bffJson(memberJar, `/api/workspace/projects/${projAId}/tasks/${t1.id}`);
+    assert.equal(devReadUnassigned.status, 403);
+
+    // Owner creates ATLA-002 assigned to developer memberId
+    const t2Res = await bffJson(ownerJar, `/api/workspace/projects/${projAId}/tasks`, {
       method: "POST",
       body: {
         title: "Build responsive Kanban column dropzones",
@@ -364,7 +380,7 @@ test("Brick 4 E2E + Brick 3 regressions: tasks, Kanban, detail, comments, activi
         method: "POST",
         body: { title: "Concurrent task alpha", status: "TODO", priority: "LOW" },
       }),
-      bffJson(memberJar, `/api/workspace/projects/${projAId}/tasks`, {
+      bffJson(ownerJar, `/api/workspace/projects/${projAId}/tasks`, {
         method: "POST",
         body: { title: "Concurrent task beta", status: "TODO", priority: "MEDIUM" },
       }),
@@ -381,8 +397,14 @@ test("Brick 4 E2E + Brick 3 regressions: tasks, Kanban, detail, comments, activi
     });
     assert.ok(badAssign.status === 400 || badAssign.status === 403);
 
-    // 7. Kanban moves, completedAt lifecycle, and TaskActivity verification
-    const moveDone = await bffJson(memberJar, `/api/workspace/projects/${projAId}/tasks/${t1.id}`, {
+    // 7. Kanban moves, completedAt lifecycle, and TaskActivity verification on assigned task ATLA-002
+    const memberForbiddenMove = await bffJson(memberJar, `/api/workspace/projects/${projAId}/tasks/${t1.id}`, {
+      method: "PATCH",
+      body: { status: "DONE" },
+    });
+    assert.equal(memberForbiddenMove.status, 403);
+
+    const moveDone = await bffJson(memberJar, `/api/workspace/projects/${projAId}/tasks/${t2.id}`, {
       method: "PATCH",
       body: { status: "DONE" },
     });
@@ -390,11 +412,18 @@ test("Brick 4 E2E + Brick 3 regressions: tasks, Kanban, detail, comments, activi
     assert.equal(moveDone.json.status, "DONE");
     assert.ok(moveDone.json.completedAt, "Moving task to DONE must populate completedAt");
 
-    const moveBack = await bffJson(memberJar, `/api/workspace/projects/${projAId}/tasks/${t1.id}`, {
+    // Developer cannot reassign without assignTasks permission
+    const devReassignForbidden = await bffJson(memberJar, `/api/workspace/projects/${projAId}/tasks/${t2.id}`, {
+      method: "PATCH",
+      body: { assigneeId: ownerId },
+    });
+    assert.equal(devReassignForbidden.status, 403);
+
+    const moveBack = await bffJson(ownerJar, `/api/workspace/projects/${projAId}/tasks/${t2.id}`, {
       method: "PATCH",
       body: {
         status: "IN_REVIEW",
-        title: "Design and audit task permissions matrix",
+        title: "Build responsive Kanban column dropzones updated",
         assigneeId: memberId,
         labels: ["security", "rbac"],
       },
@@ -408,7 +437,6 @@ test("Brick 4 E2E + Brick 3 regressions: tasks, Kanban, detail, comments, activi
     assert.ok(activityTypes.has("TASK_COMPLETED"));
     assert.ok(activityTypes.has("TASK_REOPENED"));
     assert.ok(activityTypes.has("TITLE_UPDATED"));
-    assert.ok(activityTypes.has("ASSIGNEE_CHANGED"));
     assert.ok(activityTypes.has("LABELS_UPDATED"));
 
     // 8. Search, Filters, and Cross-Org Isolation
@@ -435,8 +463,8 @@ test("Brick 4 E2E + Brick 3 regressions: tasks, Kanban, detail, comments, activi
     const outsiderApi = await apiJson(outsiderId, `/organizations/${orgAId}/projects/${projAId}/tasks`);
     assert.equal(outsiderApi.status, 403);
 
-    // 9. Comments + Author-Only Edit + Manager Moderation
-    const c1Res = await bffJson(memberJar, `/api/workspace/projects/${projAId}/tasks/${t1.id}/comments`, {
+    // 9. Comments + Author-Only Edit + Manager Moderation (on member-accessible ATLA-002)
+    const c1Res = await bffJson(memberJar, `/api/workspace/projects/${projAId}/tasks/${t2.id}/comments`, {
       method: "POST",
       body: { body: "Verified RBAC guards locally." },
     });
@@ -446,7 +474,7 @@ test("Brick 4 E2E + Brick 3 regressions: tasks, Kanban, detail, comments, activi
     // Even Org OWNER cannot edit Member's comment
     const ownerEditMemberComment = await bffJson(
       ownerJar,
-      `/api/workspace/projects/${projAId}/tasks/${t1.id}/comments/${c1.id}`,
+      `/api/workspace/projects/${projAId}/tasks/${t2.id}/comments/${c1.id}`,
       { method: "PATCH", body: { body: "Trying to hijack comment" } },
     );
     assert.equal(ownerEditMemberComment.status, 403);
@@ -454,14 +482,14 @@ test("Brick 4 E2E + Brick 3 regressions: tasks, Kanban, detail, comments, activi
     // Author can edit own comment
     const memberEditOwnComment = await bffJson(
       memberJar,
-      `/api/workspace/projects/${projAId}/tasks/${t1.id}/comments/${c1.id}`,
+      `/api/workspace/projects/${projAId}/tasks/${t2.id}/comments/${c1.id}`,
       { method: "PATCH", body: { body: "Verified RBAC guards and BFF tests." } },
     );
     assert.equal(memberEditOwnComment.status, 200);
     assert.ok(memberEditOwnComment.json.editedAt);
 
     // Owner creates comment C2; Member CANNOT delete Owner's comment
-    const c2Res = await bffJson(ownerJar, `/api/workspace/projects/${projAId}/tasks/${t1.id}/comments`, {
+    const c2Res = await bffJson(ownerJar, `/api/workspace/projects/${projAId}/tasks/${t2.id}/comments`, {
       method: "POST",
       body: { body: "Owner review note." },
     });
@@ -470,7 +498,7 @@ test("Brick 4 E2E + Brick 3 regressions: tasks, Kanban, detail, comments, activi
 
     const memberDeleteOwnerComment = await bffJson(
       memberJar,
-      `/api/workspace/projects/${projAId}/tasks/${t1.id}/comments/${c2.id}`,
+      `/api/workspace/projects/${projAId}/tasks/${t2.id}/comments/${c2.id}`,
       { method: "DELETE" },
     );
     assert.equal(memberDeleteOwnerComment.status, 403);
@@ -478,12 +506,12 @@ test("Brick 4 E2E + Brick 3 regressions: tasks, Kanban, detail, comments, activi
     // Owner CAN moderate (delete) Member's comment C1; verify deletion persists cleanly on fresh GET
     const ownerModerateComment = await bffJson(
       ownerJar,
-      `/api/workspace/projects/${projAId}/tasks/${t1.id}/comments/${c1.id}`,
+      `/api/workspace/projects/${projAId}/tasks/${t2.id}/comments/${c1.id}`,
       { method: "DELETE" },
     );
     assert.equal(ownerModerateComment.status, 200);
 
-    const detailReload = await bffJson(ownerJar, `/api/workspace/projects/${projAId}/tasks/${t1.id}`);
+    const detailReload = await bffJson(ownerJar, `/api/workspace/projects/${projAId}/tasks/${t2.id}`);
     assert.equal(detailReload.status, 200);
     assert.equal(detailReload.headers.get("cache-control"), "private, no-store");
     assert.equal(detailReload.json.comments.some((c) => c.id === c1.id), false);
@@ -492,7 +520,7 @@ test("Brick 4 E2E + Brick 3 regressions: tasks, Kanban, detail, comments, activi
     // 10. Task Archiving & Restoration Permission Rules
     const memberArchiveAttempt = await bffJson(
       memberJar,
-      `/api/workspace/projects/${projAId}/tasks/${t1.id}/archive`,
+      `/api/workspace/projects/${projAId}/tasks/${t2.id}/archive`,
       { method: "POST" },
     );
     assert.equal(memberArchiveAttempt.status, 403);
@@ -528,15 +556,24 @@ test("Brick 4 E2E + Brick 3 regressions: tasks, Kanban, detail, comments, activi
     assert.ok(restoreTask.json.activities.some((a) => a.eventType === "TASK_ARCHIVED"));
     assert.ok(restoreTask.json.activities.some((a) => a.eventType === "TASK_RESTORED"));
 
-    // 11. My Tasks across authorized projects (excludes inaccessible Org B)
+    // 11. Shared Tasks & Assigned Tasks across authorized projects (excludes inaccessible Org B)
     await apiJson(ownerId, `/organizations/${orgBId}/projects/${projBId}/tasks`, {
       method: "POST",
       body: { title: "Secret Beacon task", assigneeId: ownerId },
     });
 
+    const memberShared = await bffJson(memberJar, "/api/workspace/tasks?scope=all&view=all&filter=active");
+    assert.equal(memberShared.status, 200);
+    assert.equal(memberShared.json.items.some((t) => t.identifier === "ATLA-001"), true);
+    assert.equal(memberShared.json.items.some((t) => t.identifier === "ATLA-002"), true);
+    assert.equal(memberShared.json.items.some((t) => t.identifier.startsWith("BCNB-")), false);
+    const sharedAtla1 = memberShared.json.items.find((t) => t.identifier === "ATLA-001");
+    const sharedAtla2 = memberShared.json.items.find((t) => t.identifier === "ATLA-002");
+    assert.equal(sharedAtla1?.canOpenDetail, false);
+    assert.equal(sharedAtla2?.canOpenDetail, true);
+
     const memberMine = await bffJson(memberJar, "/api/workspace/tasks/mine?scope=all&filter=active");
     assert.equal(memberMine.status, 200);
-    assert.equal(memberMine.json.items.some((t) => t.identifier === "ATLA-001"), true);
     assert.equal(memberMine.json.items.some((t) => t.identifier === "ATLA-002"), true);
     assert.equal(memberMine.json.items.some((t) => t.identifier.startsWith("BCNB-")), false);
 

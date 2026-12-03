@@ -308,8 +308,16 @@ test("Brick 3 End-to-End: auth routing, welcome skip removal, org/project RBAC, 
     assert.equal(lightAppRes.status, 200);
     assert.match(await lightAppRes.text(), /data-workspace-theme="light"/);
 
-    // Owner admin routes return 200; Member gets restricted view on admin routes
-    for (const adminPath of ["/app/members", "/app/invitations", "/app/settings"]) {
+    // Owner admin routes return 200; Member gets read-only directory on /app/members and restricted view on invitations/settings
+    const ownerMembersRoute = await fetchWithJar(ownerJar, `${web}/app/members`);
+    assert.equal(ownerMembersRoute.status, 200, "Owner should open /app/members");
+    const memberDirectoryRoute = await fetchWithJar(memberJar, `${web}/app/members`);
+    assert.equal(memberDirectoryRoute.status, 200, "Member should open read-only /app/members directory");
+    const memberDirectoryHtml = await memberDirectoryRoute.text();
+    assert.match(memberDirectoryHtml, /Team directory|Read-only team directory/i);
+    assert.doesNotMatch(memberDirectoryHtml, /Transfer ownership|Delete organization/i);
+
+    for (const adminPath of ["/app/invitations", "/app/settings"]) {
       const ownerRoute = await fetchWithJar(ownerJar, `${web}${adminPath}`);
       assert.equal(ownerRoute.status, 200, `Owner should open ${adminPath}`);
       const memberRoute = await fetchWithJar(memberJar, `${web}${adminPath}`);

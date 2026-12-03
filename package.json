@@ -7,7 +7,7 @@
     "node": "^24.0.0"
   },
   "scripts": {
-    "dev": "pnpm --filter @devcollab/database build && pnpm --parallel --filter @devcollab/web --filter @devcollab/api dev",
+    "dev": "node scripts/dev.mjs",
     "dev:web": "pnpm --filter @devcollab/database build && pnpm --filter @devcollab/web dev",
     "dev:api": "pnpm --filter @devcollab/database build && pnpm --filter @devcollab/api dev",
     "dev:worker": "pnpm --filter @devcollab/database build && pnpm --filter @devcollab/ai-core build && pnpm --filter @devcollab/worker dev",

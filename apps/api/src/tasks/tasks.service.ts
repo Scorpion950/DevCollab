@@ -11,6 +11,7 @@ import type {
   MyTaskItemDto,
   MyTasksResponseDto,
   OrganizationRole,
+  ProjectCapabilities,
   ProjectTaskSummaryDto,
   ProjectTasksListResponseDto,
   TaskActivityDto,
@@ -20,7 +21,14 @@ import type {
   TaskPriority,
   TaskStatus,
   TaskSummaryDto,
+  TaskUserRef,
 } from "@devcollab/shared";
+import {
+  CONTRIBUTOR_CAPABILITIES,
+  OWNER_OR_ADMIN_CAPABILITIES,
+  resolveEffectiveProjectAssignment,
+  type ProjectContext,
+} from "../authorization/authorization.constants";
 import { AuthorizationService } from "../authorization/authorization.service";
 import {
   emptyTaskSummary,
@@ -66,6 +74,95 @@ function actorLabel(user: { name: string | null; email: string } | null | undefi
 
 function sameStringArray(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((item, idx) => item === b[idx]);
+}
+
+export type TaskAccessActor =
+  | boolean
+  | {
+      canManage?: boolean;
+      canRunAi?: boolean;
+      capabilities?: ProjectCapabilities;
+      projectContext?: ProjectContext;
+    };
+
+function resolveTaskActorCaps(actor: TaskAccessActor): ProjectCapabilities {
+  if (typeof actor === "boolean") {
+    return actor ? { ...OWNER_OR_ADMIN_CAPABILITIES } : { ...CONTRIBUTOR_CAPABILITIES };
+  }
+  const caps = actor.projectContext?.capabilities ?? actor.capabilities;
+  if (caps) return caps;
+  const fallback: ProjectCapabilities = actor.canManage
+    ? { ...OWNER_OR_ADMIN_CAPABILITIES }
+    : { ...CONTRIBUTOR_CAPABILITIES };
+  if (actor.canRunAi) fallback.initiateAiRuns = true;
+  return fallback;
+}
+
+function computeTaskAccessFlags(input: {
+  actorUserId: string;
+  caps: ProjectCapabilities;
+  assigneeId: string | null;
+  projectStatus: "ACTIVE" | "ARCHIVED";
+  archivedAt: Date | null;
+  allowSelfAssignUnassigned?: boolean;
+}): {
+  canOpenDetail: boolean;
+  canEditTask: boolean;
+  canAssignTask: boolean;
+  canClaimTask: boolean;
+  canManageTask: boolean;
+  canArchiveTask: boolean;
+  canRunAi: boolean;
+  accessReason: string | null;
+} {
+  const isAssignee = input.assigneeId !== null && input.assigneeId === input.actorUserId;
+  const isProjectActive = input.projectStatus === "ACTIVE";
+  const isTaskActive = isProjectActive && input.archivedAt === null;
+
+  const canManageTask = Boolean(input.caps.manageTasks);
+  const canAssignTask = isTaskActive && Boolean(input.caps.assignTasks || input.caps.manageTasks);
+  const canOpenDetail = Boolean(
+    canManageTask ||
+      input.caps.assignTasks ||
+      (input.caps.openAssignedTasks && isAssignee),
+  );
+  const canEditTask =
+    isTaskActive &&
+    Boolean(canManageTask || (input.caps.openAssignedTasks && isAssignee));
+  const canClaimTask =
+    isTaskActive &&
+    input.assigneeId === null &&
+    Boolean(input.allowSelfAssignUnassigned) &&
+    Boolean(input.caps.openAssignedTasks);
+  const canArchiveTask = isProjectActive && canManageTask;
+  const canRunAi =
+    isTaskActive &&
+    Boolean(input.caps.initiateAiRuns) &&
+    canOpenDetail;
+
+  let accessReason: string | null = null;
+  if (!canOpenDetail) {
+    if (!input.caps.openAssignedTasks) {
+      accessReason = "Your project role permits viewing shared task summaries only.";
+    } else if (input.assigneeId === null) {
+      accessReason = input.allowSelfAssignUnassigned
+        ? "Unassigned task — claim this task or ask a manager to assign it before opening."
+        : "Unassigned task — project managers or owners must assign it before developers can open details.";
+    } else {
+      accessReason = "Full task details and actions are restricted to the assignee and project managers.";
+    }
+  }
+
+  return {
+    canOpenDetail,
+    canEditTask,
+    canAssignTask,
+    canClaimTask,
+    canManageTask,
+    canArchiveTask,
+    canRunAi,
+    accessReason,
+  };
 }
 
 @Injectable()
@@ -186,8 +283,22 @@ export class TasksService {
       page?: string;
       limit?: string;
     },
+    actorAccess?: TaskAccessActor,
   ): Promise<ProjectTasksListResponseDto> {
+    const caps =
+      actorAccess !== undefined
+        ? resolveTaskActorCaps(actorAccess)
+        : actorOrgRole === "OWNER" || actorOrgRole === "ADMIN"
+          ? { ...OWNER_OR_ADMIN_CAPABILITIES }
+          : { ...CONTRIBUTOR_CAPABILITIES };
+
     const showArchived = query.archived === "true";
+    if (showArchived && !caps.manageTasks) {
+      throw new ForbiddenException(
+        "Archived tasks can only be inspected by organization owners, admins, or project managers.",
+      );
+    }
+
     const where: Record<string, unknown> = {
       organizationId: orgId,
       projectId,
@@ -213,11 +324,21 @@ export class TasksService {
     }
     const q = query.search?.trim();
     if (q) {
-      where.OR = [
+      const searchClauses: Array<Record<string, unknown>> = [
         { title: { contains: q, mode: "insensitive" } },
         { identifier: { contains: q, mode: "insensitive" } },
-        { description: { contains: q, mode: "insensitive" } },
       ];
+      if (caps.manageTasks) {
+        searchClauses.push({ description: { contains: q, mode: "insensitive" } });
+      } else {
+        searchClauses.push({
+          AND: [
+            { assigneeId: actorUserId },
+            { description: { contains: q, mode: "insensitive" } },
+          ],
+        });
+      }
+      where.OR = searchClauses;
     }
 
     const page = Math.max(1, Number.parseInt(query.page ?? "1", 10) || 1);
@@ -268,10 +389,35 @@ export class TasksService {
       throw new NotFoundException("Project not found in this organization.");
     }
 
+    const projectDto = toProjectDetailDto(project, actorUserId, actorOrgRole);
+    const effectiveCaps =
+      actorAccess !== undefined
+        ? caps
+        : (projectDto.currentUserCapabilities ?? caps);
+
+    const items: TaskSummaryDto[] = tasks.map((task) => {
+      const access = computeTaskAccessFlags({
+        actorUserId,
+        caps: effectiveCaps,
+        assigneeId: task.assigneeId,
+        projectStatus: project.status,
+        archivedAt: task.archivedAt,
+        allowSelfAssignUnassigned: Boolean(project.allowSelfAssignUnassigned),
+      });
+      return {
+        ...toTaskSummaryDto(task),
+        canOpenDetail: access.canOpenDetail,
+        canEditTask: access.canEditTask,
+        canAssignTask: access.canAssignTask,
+        canClaimTask: access.canClaimTask,
+        accessReason: access.accessReason,
+      };
+    });
+
     return {
-      project: toProjectDetailDto(project, actorUserId, actorOrgRole),
+      project: projectDto,
       orgMembers: orgMembers.map(toOrganizationMemberDto),
-      items: tasks.map(toTaskSummaryDto),
+      items,
       total,
       page,
       pageSize,
@@ -281,7 +427,7 @@ export class TasksService {
 
   async createTask(
     actorUserId: string,
-    canManageProject: boolean,
+    actorAccess: TaskAccessActor,
     orgId: string,
     projectId: string,
     body: {
@@ -294,6 +440,12 @@ export class TasksService {
       labels?: unknown;
     },
   ): Promise<TaskDetailDto> {
+    const caps = resolveTaskActorCaps(actorAccess);
+    if (!caps.manageTasks) {
+      throw new ForbiddenException(
+        "Creating tasks requires task management permission (Owner, Admin, Project Manager, or Technical Lead).",
+      );
+    }
     const title = requireTaskTitle(body?.title);
     const description = optionalTaskDescription(body?.description);
     const status = parseTaskStatus(body?.status, "TODO");
@@ -385,7 +537,7 @@ export class TasksService {
     });
 
     this.analyticsCache?.invalidateProject(orgId, projectId);
-    return this.getTaskDetail(orgId, projectId, createdId, actorUserId, canManageProject);
+    return this.getTaskDetail(orgId, projectId, createdId, actorUserId, actorAccess);
   }
 
   async getTaskDetail(
@@ -393,14 +545,19 @@ export class TasksService {
     projectId: string,
     taskId: string,
     actorUserId: string,
-    canManageProject: boolean,
+    actorAccess: TaskAccessActor,
     canRunAi = false,
   ): Promise<TaskDetailDto> {
+    const caps = resolveTaskActorCaps(actorAccess);
+    const effectiveCanRunAi = Boolean(canRunAi || caps.initiateAiRuns);
+
     const [task, linkedPrRows, latestRunRow] = await Promise.all([
       this.db.prisma.task.findFirst({
         where: { id: taskId, projectId, organizationId: orgId },
         include: {
-          project: { select: { name: true, key: true, status: true } },
+          project: {
+            select: { name: true, key: true, status: true, allowSelfAssignUnassigned: true },
+          },
           assignee: { select: USER_SELECT },
           creator: { select: USER_SELECT },
           _count: { select: { comments: true } },
@@ -449,19 +606,37 @@ export class TasksService {
       throw new NotFoundException("Task not found in this project.");
     }
 
-    const isEditable = task.project.status === "ACTIVE" && task.archivedAt === null;
+    const access = computeTaskAccessFlags({
+      actorUserId,
+      caps,
+      assigneeId: task.assigneeId,
+      projectStatus: task.project.status,
+      archivedAt: task.archivedAt,
+      allowSelfAssignUnassigned: Boolean(task.project.allowSelfAssignUnassigned),
+    });
+
+    if (!access.canOpenDetail) {
+      throw new ForbiddenException(
+        access.accessReason ??
+          "Full task details are restricted to the assignee, project managers, or admins.",
+      );
+    }
 
     return {
       ...toTaskSummaryDto(task),
+      canOpenDetail: true,
       description: task.description,
       projectStatus: task.project.status,
       projectName: task.project.name,
       projectKey: task.project.key,
-      canEditTask: isEditable,
-      canArchiveTask: canManageProject && task.project.status === "ACTIVE",
-      canRunAi,
+      canEditTask: access.canEditTask,
+      canArchiveTask: access.canArchiveTask,
+      canAssignTask: access.canAssignTask,
+      canClaimTask: access.canClaimTask,
+      canChangeStatus: access.canEditTask,
+      canRunAi: effectiveCanRunAi && access.canOpenDetail,
       latestAgentRun: latestRunRow ? toAgentRunSummaryDto(latestRunRow) : null,
-      comments: task.comments.map((c) => toTaskCommentDto(c, actorUserId, canManageProject)),
+      comments: task.comments.map((c) => toTaskCommentDto(c, actorUserId, access.canManageTask)),
       activities: task.activities.map(toTaskActivityDto),
       linkedPullRequests: linkedPrRows.map(toLinkedPullRequestRefDto),
     };
@@ -469,7 +644,7 @@ export class TasksService {
 
   async updateTask(
     actorUserId: string,
-    canManageProject: boolean,
+    actorAccess: TaskAccessActor,
     orgId: string,
     projectId: string,
     taskId: string,
@@ -483,6 +658,7 @@ export class TasksService {
       labels?: unknown;
     },
   ): Promise<TaskDetailDto> {
+    const caps = resolveTaskActorCaps(actorAccess);
     const hasTitle = body?.title !== undefined;
     const hasDescription = body?.description !== undefined;
     const hasStatus = body?.status !== undefined;
@@ -531,6 +707,29 @@ export class TasksService {
       }
       if (existing.archivedAt !== null) {
         throw new ConflictException("This task is archived. Restore it before editing.");
+      }
+
+      const isAssignee = existing.assigneeId !== null && existing.assigneeId === actorUserId;
+      const canModifyThisTask =
+        caps.manageTasks ||
+        (caps.openAssignedTasks && isAssignee) ||
+        (caps.assignTasks &&
+          hasAssignee &&
+          !hasTitle &&
+          !hasDescription &&
+          !hasStatus &&
+          !hasPriority &&
+          !hasDueDate &&
+          !hasLabels);
+      if (!canModifyThisTask) {
+        throw new ForbiddenException(
+          "You do not have permission to edit or update this task unless it is assigned to you or you hold task management permission.",
+        );
+      }
+      if (hasAssignee && nextAssigneeId !== existing.assigneeId && !caps.assignTasks && !caps.manageTasks) {
+        throw new ForbiddenException(
+          "Assigning or reassigning tasks requires task assignment or management permission.",
+        );
       }
 
       let nextAssigneeUser: { id: string; name: string | null; email: string } | null = null;
@@ -716,17 +915,93 @@ export class TasksService {
     });
 
     this.analyticsCache?.invalidateProject(orgId, projectId);
-    return this.getTaskDetail(orgId, projectId, taskId, actorUserId, canManageProject);
+    return this.getTaskDetail(orgId, projectId, taskId, actorUserId, actorAccess);
+  }
+
+  async claimUnassignedTask(
+    actorUserId: string,
+    actorAccess: TaskAccessActor,
+    orgId: string,
+    projectId: string,
+    taskId: string,
+  ): Promise<TaskDetailDto> {
+    const caps = resolveTaskActorCaps(actorAccess);
+    if (!caps.openAssignedTasks) {
+      throw new ForbiddenException("Your project role cannot claim tasks.");
+    }
+
+    await this.db.prisma.$transaction(async (tx) => {
+      const existing = await tx.task.findFirst({
+        where: { id: taskId, projectId, organizationId: orgId },
+        include: { project: { select: { status: true, allowSelfAssignUnassigned: true } } },
+      });
+      if (!existing) {
+        throw new NotFoundException("Task not found in this project.");
+      }
+      if (existing.project.status === "ARCHIVED" || existing.archivedAt !== null) {
+        throw new ConflictException("Archived tasks or projects cannot be claimed.");
+      }
+      if (!existing.project.allowSelfAssignUnassigned && !caps.assignTasks && !caps.manageTasks) {
+        throw new ForbiddenException(
+          "Self-assignment is disabled on this project. Ask a Project Manager or Owner to assign this task.",
+        );
+      }
+      if (existing.assigneeId !== null) {
+        throw new ConflictException("This task is already assigned to a teammate.");
+      }
+
+      const claimed = await tx.task.updateMany({
+        where: {
+          id: existing.id,
+          projectId,
+          organizationId: orgId,
+          assigneeId: null,
+          archivedAt: null,
+        },
+        data: { assigneeId: actorUserId },
+      });
+      if (claimed.count === 0) {
+        throw new ConflictException("Task was already claimed by someone else.");
+      }
+
+      const actor = await tx.user.findUnique({
+        where: { id: actorUserId },
+        select: { name: true, email: true },
+      });
+      const who = actorLabel(actor);
+      await tx.taskActivity.create({
+        data: {
+          taskId: existing.id,
+          projectId,
+          actorId: actorUserId,
+          eventType: "ASSIGNEE_CHANGED",
+          field: "assigneeId",
+          oldValue: "Unassigned",
+          newValue: who,
+          summary: `${who} claimed unassigned task ${existing.identifier}`,
+        },
+      });
+    });
+
+    this.analyticsCache?.invalidateProject(orgId, projectId);
+    return this.getTaskDetail(orgId, projectId, taskId, actorUserId, actorAccess);
   }
 
   async setArchiveState(
     actorUserId: string,
-    canManageProject: boolean,
+    actorAccess: TaskAccessActor,
     orgId: string,
     projectId: string,
     taskId: string,
     archive: boolean,
   ): Promise<TaskDetailDto> {
+    const caps = resolveTaskActorCaps(actorAccess);
+    if (!caps.manageTasks) {
+      throw new ForbiddenException(
+        "Archiving or restoring tasks requires task management permission.",
+      );
+    }
+
     await this.db.prisma.$transaction(async (tx) => {
       const existing = await tx.task.findFirst({
         where: { id: taskId, projectId, organizationId: orgId },
@@ -768,39 +1043,46 @@ export class TasksService {
     });
 
     this.analyticsCache?.invalidateProject(orgId, projectId);
-    return this.getTaskDetail(orgId, projectId, taskId, actorUserId, canManageProject);
+    return this.getTaskDetail(orgId, projectId, taskId, actorUserId, actorAccess);
   }
 
   async listComments(
     actorUserId: string,
-    canManageProject: boolean,
+    actorAccess: TaskAccessActor,
     orgId: string,
     projectId: string,
     taskId: string,
   ): Promise<TaskCommentDto[]> {
+    const caps = resolveTaskActorCaps(actorAccess);
     const task = await this.db.prisma.task.findFirst({
       where: { id: taskId, projectId, organizationId: orgId },
-      select: { id: true },
+      select: { id: true, assigneeId: true },
     });
     if (!task) {
       throw new NotFoundException("Task not found in this project.");
+    }
+    if (!caps.manageTasks && !(caps.openAssignedTasks && task.assigneeId === actorUserId)) {
+      throw new ForbiddenException(
+        "Comments are restricted to the task assignee, project managers, or admins.",
+      );
     }
     const comments = await this.db.prisma.taskComment.findMany({
       where: { taskId },
       orderBy: [{ createdAt: "asc" }],
       include: { author: { select: USER_SELECT } },
     });
-    return comments.map((c) => toTaskCommentDto(c, actorUserId, canManageProject));
+    return comments.map((c) => toTaskCommentDto(c, actorUserId, caps.manageTasks));
   }
 
   async addComment(
     actorUserId: string,
-    canManageProject: boolean,
+    actorAccess: TaskAccessActor,
     orgId: string,
     projectId: string,
     taskId: string,
     bodyInput: unknown,
   ): Promise<TaskCommentDto> {
+    const caps = resolveTaskActorCaps(actorAccess);
     const body = requireCommentBody(bodyInput);
 
     const task = await this.db.prisma.task.findFirst({
@@ -809,6 +1091,11 @@ export class TasksService {
     });
     if (!task) {
       throw new NotFoundException("Task not found in this project.");
+    }
+    if (!caps.manageTasks && !(caps.openAssignedTasks && task.assigneeId === actorUserId)) {
+      throw new ForbiddenException(
+        "Commenting is restricted to the task assignee, project managers, or admins.",
+      );
     }
     if (task.project.status === "ARCHIVED" || task.archivedAt !== null) {
       throw new ConflictException("Comments cannot be added to archived tasks or projects.");
@@ -823,18 +1110,19 @@ export class TasksService {
       include: { author: { select: USER_SELECT } },
     });
 
-    return toTaskCommentDto(comment, actorUserId, canManageProject);
+    return toTaskCommentDto(comment, actorUserId, caps.manageTasks);
   }
 
   async editComment(
     actorUserId: string,
-    canManageProject: boolean,
+    actorAccess: TaskAccessActor,
     orgId: string,
     projectId: string,
     taskId: string,
     commentId: string,
     bodyInput: unknown,
   ): Promise<TaskCommentDto> {
+    const caps = resolveTaskActorCaps(actorAccess);
     const body = requireCommentBody(bodyInput);
 
     const comment = await this.db.prisma.taskComment.findFirst({
@@ -844,11 +1132,14 @@ export class TasksService {
         task: { projectId, organizationId: orgId },
       },
       include: {
-        task: { select: { archivedAt: true, project: { select: { status: true } } } },
+        task: { select: { assigneeId: true, archivedAt: true, project: { select: { status: true } } } },
       },
     });
     if (!comment) {
       throw new NotFoundException("Comment not found.");
+    }
+    if (!caps.manageTasks && !(caps.openAssignedTasks && comment.task.assigneeId === actorUserId)) {
+      throw new ForbiddenException("You do not have permission to edit comments on this task.");
     }
     if (comment.authorId !== actorUserId) {
       throw new ForbiddenException("You can only edit your own comments.");
@@ -863,17 +1154,18 @@ export class TasksService {
       include: { author: { select: USER_SELECT } },
     });
 
-    return toTaskCommentDto(updated, actorUserId, canManageProject);
+    return toTaskCommentDto(updated, actorUserId, caps.manageTasks);
   }
 
   async deleteComment(
     actorUserId: string,
-    canManageProject: boolean,
+    actorAccess: TaskAccessActor,
     orgId: string,
     projectId: string,
     taskId: string,
     commentId: string,
   ): Promise<{ deleted: true }> {
+    const caps = resolveTaskActorCaps(actorAccess);
     const comment = await this.db.prisma.taskComment.findFirst({
       where: {
         id: commentId,
@@ -881,13 +1173,16 @@ export class TasksService {
         task: { projectId, organizationId: orgId },
       },
       include: {
-        task: { select: { archivedAt: true, project: { select: { status: true } } } },
+        task: { select: { assigneeId: true, archivedAt: true, project: { select: { status: true } } } },
       },
     });
     if (!comment) {
       throw new NotFoundException("Comment not found.");
     }
-    if (comment.authorId !== actorUserId && !canManageProject) {
+    if (!caps.manageTasks && !(caps.openAssignedTasks && comment.task.assigneeId === actorUserId)) {
+      throw new ForbiddenException("You do not have permission to delete this comment.");
+    }
+    if (comment.authorId !== actorUserId && !caps.manageTasks) {
       throw new ForbiddenException("You do not have permission to delete this comment.");
     }
     if (comment.task.project.status === "ARCHIVED" || comment.task.archivedAt !== null) {
@@ -902,13 +1197,23 @@ export class TasksService {
     orgId: string,
     projectId: string,
     taskId: string,
+    actorUserId?: string,
+    actorAccess?: TaskAccessActor,
   ): Promise<TaskActivityDto[]> {
     const task = await this.db.prisma.task.findFirst({
       where: { id: taskId, projectId, organizationId: orgId },
-      select: { id: true },
+      select: { id: true, assigneeId: true },
     });
     if (!task) {
       throw new NotFoundException("Task not found in this project.");
+    }
+    if (actorAccess !== undefined && actorUserId) {
+      const caps = resolveTaskActorCaps(actorAccess);
+      if (!caps.manageTasks && !(caps.openAssignedTasks && task.assigneeId === actorUserId)) {
+        throw new ForbiddenException(
+          "Task activity is restricted to the task assignee, project managers, or admins.",
+        );
+      }
     }
     const items = await this.db.prisma.taskActivity.findMany({
       where: { taskId },
@@ -921,7 +1226,19 @@ export class TasksService {
 
   async getMyTasks(
     actorUserId: string,
-    options: { orgId?: string; scope?: string; filter?: string },
+    options: {
+      orgId?: string;
+      scope?: string;
+      filter?: string;
+      view?: string;
+      projectId?: string;
+      status?: string;
+      priority?: string;
+      assigneeId?: string;
+      due?: string;
+      search?: string;
+      sort?: string;
+    },
   ): Promise<MyTasksResponseDto> {
     let scopedOrgId: string | undefined;
     if (options.scope !== "all" && options.orgId) {
@@ -929,12 +1246,71 @@ export class TasksService {
       scopedOrgId = orgCtx.organization.id;
     }
 
+    const memberships = this.db.prisma.organizationMembership?.findMany
+      ? await this.db.prisma.organizationMembership.findMany({
+          where: {
+            userId: actorUserId,
+            status: "ACTIVE",
+            organization: {
+              lifecycleStatus: "ACTIVE",
+              ...(scopedOrgId ? { id: scopedOrgId } : {}),
+            },
+          },
+          select: {
+            organizationId: true,
+            role: true,
+            organization: { select: { id: true, name: true, slug: true } },
+          },
+        })
+      : [];
+
+    const orgRoleByOrgId = new Map(memberships.map((m) => [m.organizationId, m.role]));
+    const assignments = this.db.prisma.projectRoleAssignment?.findMany
+      ? await this.db.prisma.projectRoleAssignment.findMany({
+          where: {
+            userId: actorUserId,
+            project: {
+              ...(scopedOrgId ? { organizationId: scopedOrgId } : {}),
+            },
+          },
+          select: {
+            projectId: true,
+            role: true,
+            roleKey: true,
+            roleLabel: true,
+            roleDefinitionId: true,
+            capabilities: true,
+            canRunAi: true,
+          },
+        })
+      : [];
+    const assignmentByProjectId = new Map(assignments.map((a) => [a.projectId, a]));
+
+    const defIds = [
+      ...new Set(assignments.map((a) => a.roleDefinitionId).filter((id): id is string => Boolean(id))),
+    ];
+    const roleDefsById = new Map<
+      string,
+      { id: string; name: string; baseRole: "PROJECT_MANAGER" | "DEVELOPER"; capabilities: unknown }
+    >();
+    if (defIds.length > 0 && this.db.prisma.projectRoleDefinition?.findMany) {
+      const defs = await this.db.prisma.projectRoleDefinition.findMany({
+        where: { id: { in: defIds } },
+        select: { id: true, name: true, baseRole: true, capabilities: true },
+      });
+      for (const d of defs) roleDefsById.set(d.id, d);
+    }
+
+    const requestedView = options.view?.trim().toLowerCase();
+    const includeArchived = requestedView === "archived";
+
     const rows = await this.db.prisma.task.findMany({
       where: {
-        assigneeId: actorUserId,
-        archivedAt: null,
+        ...(!requestedView ? { assigneeId: actorUserId } : {}),
+        ...(includeArchived ? { archivedAt: { not: null } } : { archivedAt: null }),
         project: { status: "ACTIVE" },
         organization: {
+          lifecycleStatus: "ACTIVE",
           ...(scopedOrgId ? { id: scopedOrgId } : {}),
           memberships: { some: { userId: actorUserId, status: "ACTIVE" } },
         },
@@ -944,7 +1320,15 @@ export class TasksService {
         assignee: { select: USER_SELECT },
         creator: { select: USER_SELECT },
         _count: { select: { comments: true } },
-        project: { select: { name: true, key: true } },
+        project: {
+          select: {
+            name: true,
+            key: true,
+            status: true,
+            allowDeveloperAiRuns: true,
+            allowSelfAssignUnassigned: true,
+          },
+        },
         organization: { select: { name: true, slug: true } },
       },
     });
@@ -952,48 +1336,214 @@ export class TasksService {
     const now = new Date();
     const soonLimit = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
 
-    const allItems: MyTaskItemDto[] = rows.map((row) => ({
-      ...toTaskSummaryDto(row),
-      projectName: row.project.name,
-      projectKey: row.project.key,
-      organizationName: row.organization.name,
-      organizationSlug: row.organization.slug,
-    }));
+    const capsForRow = (row: (typeof rows)[number]): ProjectCapabilities => {
+      const orgRole = orgRoleByOrgId.get(row.organizationId) ?? "MEMBER";
+      const rawAssign = assignmentByProjectId.get(row.projectId) ?? null;
+      const roleDef = rawAssign?.roleDefinitionId
+        ? (roleDefsById.get(rawAssign.roleDefinitionId) ?? null)
+        : null;
+      return resolveEffectiveProjectAssignment({
+        orgRole,
+        allowDeveloperAiRuns: Boolean(row.project.allowDeveloperAiRuns),
+        assignment: rawAssign ? { ...rawAssign, roleDefinition: roleDef } : null,
+      }).effectiveCapabilities;
+    };
+
+    const allAccessibleItems: MyTaskItemDto[] = [];
+    for (const row of rows) {
+      const caps = capsForRow(row);
+      if (row.archivedAt !== null && !caps.manageTasks) {
+        continue;
+      }
+      if (!caps.viewTaskSummaries) continue;
+      const access = computeTaskAccessFlags({
+        actorUserId,
+        caps,
+        assigneeId: row.assigneeId,
+        projectStatus: row.project.status ?? "ACTIVE",
+        archivedAt: row.archivedAt,
+        allowSelfAssignUnassigned: Boolean(row.project.allowSelfAssignUnassigned),
+      });
+      allAccessibleItems.push({
+        ...toTaskSummaryDto(row),
+        canOpenDetail: access.canOpenDetail,
+        canEditTask: access.canEditTask,
+        canAssignTask: access.canAssignTask,
+        canClaimTask: access.canClaimTask,
+        accessReason: access.accessReason,
+        projectName: row.project.name,
+        projectKey: row.project.key,
+        organizationName: row.organization.name,
+        organizationSlug: row.organization.slug,
+      });
+    }
+
+    const mineItems = allAccessibleItems.filter(
+      (t) => t.archivedAt === null && t.assignee?.id === actorUserId,
+    );
+    const activeNonArchived = allAccessibleItems.filter((t) => t.archivedAt === null);
 
     const counts = {
-      active: allItems.filter((t) => t.status !== "DONE").length,
-      dueSoon: allItems.filter(
+      active: mineItems.filter((t) => t.status !== "DONE").length,
+      dueSoon: mineItems.filter(
         (t) =>
           t.status !== "DONE" &&
           t.dueDate !== null &&
           new Date(t.dueDate) >= now &&
           new Date(t.dueDate) <= soonLimit,
       ).length,
-      overdue: allItems.filter(
+      overdue: mineItems.filter(
         (t) => t.status !== "DONE" && t.dueDate !== null && new Date(t.dueDate) < now,
       ).length,
-      completed: allItems.filter((t) => t.status === "DONE").length,
-      all: allItems.length,
+      completed: requestedView
+        ? activeNonArchived.filter((t) => t.status === "DONE").length
+        : mineItems.filter((t) => t.status === "DONE").length,
+      all: requestedView ? activeNonArchived.length : mineItems.length,
+      unassigned: activeNonArchived.filter((t) => t.assignee === null).length,
+      team: activeNonArchived.filter((t) => t.assignee !== null && t.assignee.id !== actorUserId).length,
+      archived: allAccessibleItems.filter((t) => t.archivedAt !== null).length,
     };
 
-    const filter = options.filter ?? "active";
-    const items = allItems.filter((t) => {
-      if (filter === "all") return true;
-      if (filter === "completed") return t.status === "DONE";
-      if (filter === "overdue") {
-        return t.status !== "DONE" && t.dueDate !== null && new Date(t.dueDate) < now;
+    const projMap = new Map<
+      string,
+      { id: string; name: string; key: string; organizationId: string; organizationName: string }
+    >();
+    const assigneeMap = new Map<string, TaskUserRef>();
+    for (const item of allAccessibleItems) {
+      if (!projMap.has(item.projectId)) {
+        projMap.set(item.projectId, {
+          id: item.projectId,
+          name: item.projectName,
+          key: item.projectKey,
+          organizationId: item.organizationId,
+          organizationName: item.organizationName,
+        });
       }
-      if (filter === "dueSoon") {
-        return (
+      if (item.assignee && !assigneeMap.has(item.assignee.id)) {
+        assigneeMap.set(item.assignee.id, item.assignee);
+      }
+    }
+
+    let items = requestedView ? allAccessibleItems : mineItems;
+
+    if (requestedView) {
+      if (requestedView === "assigned") {
+        items = items.filter((t) => t.archivedAt === null && t.assignee?.id === actorUserId);
+      } else if (requestedView === "unassigned") {
+        items = items.filter((t) => t.archivedAt === null && t.assignee === null);
+      } else if (requestedView === "team") {
+        items = items.filter(
+          (t) => t.archivedAt === null && t.assignee !== null && t.assignee.id !== actorUserId,
+        );
+      } else if (requestedView === "completed") {
+        items = items.filter((t) => t.archivedAt === null && t.status === "DONE");
+      } else if (requestedView === "archived") {
+        items = items.filter((t) => t.archivedAt !== null);
+      } else {
+        items = items.filter((t) => t.archivedAt === null);
+      }
+    } else {
+      const filter = options.filter ?? "active";
+      items = items.filter((t) => {
+        if (filter === "all") return true;
+        if (filter === "completed") return t.status === "DONE";
+        if (filter === "overdue") {
+          return t.status !== "DONE" && t.dueDate !== null && new Date(t.dueDate) < now;
+        }
+        if (filter === "dueSoon") {
+          return (
+            t.status !== "DONE" &&
+            t.dueDate !== null &&
+            new Date(t.dueDate) >= now &&
+            new Date(t.dueDate) <= soonLimit
+          );
+        }
+        return t.status !== "DONE";
+      });
+    }
+
+    if (options.projectId && options.projectId !== "ALL") {
+      items = items.filter((t) => t.projectId === options.projectId);
+    }
+    if (options.status && options.status !== "ALL") {
+      const st = parseTaskStatus(options.status);
+      items = items.filter((t) => t.status === st);
+    }
+    if (options.priority && options.priority !== "ALL") {
+      const pr = parseTaskPriority(options.priority);
+      items = items.filter((t) => t.priority === pr);
+    }
+    if (options.assigneeId === "UNASSIGNED") {
+      items = items.filter((t) => t.assignee === null);
+    } else if (options.assigneeId && options.assigneeId !== "ALL") {
+      items = items.filter((t) => t.assignee?.id === options.assigneeId);
+    }
+    if (options.due === "overdue") {
+      items = items.filter((t) => t.status !== "DONE" && t.dueDate !== null && new Date(t.dueDate) < now);
+    } else if (options.due === "dueSoon") {
+      items = items.filter(
+        (t) =>
           t.status !== "DONE" &&
           t.dueDate !== null &&
           new Date(t.dueDate) >= now &&
-          new Date(t.dueDate) <= soonLimit
-        );
-      }
-      return t.status !== "DONE";
-    });
+          new Date(t.dueDate) <= soonLimit,
+      );
+    }
+    const q = options.search?.trim().toLowerCase();
+    if (q) {
+      items = items.filter(
+        (t) =>
+          t.identifier.toLowerCase().includes(q) ||
+          t.title.toLowerCase().includes(q) ||
+          t.projectName.toLowerCase().includes(q) ||
+          (t.assignee?.name?.toLowerCase().includes(q) ?? false),
+      );
+    }
 
-    return { items, counts };
+    if (options.sort === "updatedAt") {
+      items = [...items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    } else if (options.sort === "identifier") {
+      items = [...items].sort((a, b) => a.identifier.localeCompare(b.identifier));
+    } else if (options.sort === "priority") {
+      const rank: Record<TaskPriority, number> = { URGENT: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
+      items = [...items].sort((a, b) => rank[a.priority] - rank[b.priority]);
+    }
+
+    const orgDropdownMap = new Map<
+      string,
+      { id: string; name: string; slug: string; role: OrganizationRole }
+    >();
+    for (const m of memberships) {
+      if (m.organization) {
+        orgDropdownMap.set(m.organization.id, {
+          id: m.organization.id,
+          name: m.organization.name,
+          slug: m.organization.slug,
+          role: m.role,
+        });
+      }
+    }
+    for (const item of allAccessibleItems) {
+      if (!orgDropdownMap.has(item.organizationId)) {
+        orgDropdownMap.set(item.organizationId, {
+          id: item.organizationId,
+          name: item.organizationName,
+          slug: item.organizationSlug,
+          role: orgRoleByOrgId.get(item.organizationId) ?? "MEMBER",
+        });
+      }
+    }
+
+    return {
+      items,
+      counts,
+      availableProjects: [...projMap.values()].sort((a, b) => a.name.localeCompare(b.name)),
+      availableOrganizations: [...orgDropdownMap.values()].sort((a, b) =>
+        a.name.localeCompare(b.name),
+      ),
+      assignees: [...assigneeMap.values()].sort((a, b) =>
+        (a.name || a.email).localeCompare(b.name || b.email),
+      ),
+    };
   }
 }

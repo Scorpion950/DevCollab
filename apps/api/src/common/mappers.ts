@@ -1,3 +1,8 @@
+import {
+  OWNER_OR_ADMIN_CAPABILITIES,
+  resolveEffectiveProjectAssignment,
+  UNASSIGNED_MEMBER_CAPABILITIES,
+} from "../authorization/authorization.constants";
 import type {
   AuditLogEntryDto,
   DiffLineSide,
@@ -6,13 +11,17 @@ import type {
   InternalReviewDecision,
   LinkedPullRequestRefDto,
   OrganizationMemberDto,
+  OrganizationMemberProjectRefDto,
   OrganizationRole,
   OrganizationSummary,
+  ProjectCapabilities,
   ProjectDetailDto,
   ProjectPersonDto,
   ProjectRepositoryDto,
   ProjectRepositorySummaryDto,
   ProjectRole,
+  ProjectRoleDefinitionDto,
+  ProjectRoleTemplateKey,
   ProjectStatus,
   ProjectSummaryDto,
   ProjectTaskSummaryDto,
@@ -76,6 +85,7 @@ export function toOrganizationMemberDto(input: {
   status: "ACTIVE" | "REVOKED";
   joinedAt: Date;
   user: { id: string; name: string | null; email: string; image: string | null };
+  projectAssignments?: OrganizationMemberProjectRefDto[];
 }): OrganizationMemberDto {
   return {
     id: input.id,
@@ -86,23 +96,90 @@ export function toOrganizationMemberDto(input: {
     role: input.role,
     status: input.status,
     joinedAt: input.joinedAt.toISOString(),
+    ...(input.projectAssignments ? { projectAssignments: input.projectAssignments } : {}),
   };
 }
 
-export function toProjectPersonDto(input: {
-  userId: string;
-  role: ProjectRole;
-  canRunAi?: boolean;
-  createdAt: Date;
-  user: { id: string; name: string | null; email: string; image: string | null };
-}): ProjectPersonDto {
+export function toProjectRoleDefinitionDto(
+  def: {
+    id: string;
+    projectId: string;
+    name: string;
+    slug: string;
+    description: string | null;
+    templateKey: string;
+    baseRole: ProjectRole;
+    capabilities: unknown;
+    isSystem: boolean;
+    createdAt: Date;
+    updatedAt: Date;
+    _count?: { assignments: number };
+  },
+): ProjectRoleDefinitionDto {
+  const fallback = resolveEffectiveProjectAssignment({
+    orgRole: "MEMBER",
+    assignment: {
+      role: def.baseRole,
+      capabilities: def.capabilities,
+      roleKey: "CUSTOM",
+      roleLabel: def.name,
+    },
+  });
+  return {
+    id: def.id,
+    projectId: def.projectId,
+    name: def.name,
+    slug: def.slug,
+    description: def.description,
+    templateKey: (def.templateKey as ProjectRoleTemplateKey) ?? "CUSTOM",
+    baseRole: def.baseRole,
+    capabilities: fallback.assignedCapabilities,
+    isSystem: def.isSystem,
+    assignedCount: def._count?.assignments ?? 0,
+    createdAt: def.createdAt.toISOString(),
+    updatedAt: def.updatedAt.toISOString(),
+  };
+}
+
+export function toProjectPersonDto(
+  input: {
+    userId: string;
+    role: ProjectRole;
+    roleKey?: string | null;
+    roleLabel?: string | null;
+    roleDefinitionId?: string | null;
+    capabilities?: unknown;
+    roleDefinition?: { id: string; name: string; baseRole: ProjectRole; capabilities: unknown } | null;
+    canRunAi?: boolean;
+    createdAt: Date;
+    user: { id: string; name: string | null; email: string; image: string | null };
+  },
+  memberOrgRole?: OrganizationRole,
+  allowDeveloperAiRuns?: boolean,
+): ProjectPersonDto {
+  const effectiveOrgRole = memberOrgRole ?? "MEMBER";
+  const resolved = resolveEffectiveProjectAssignment({
+    orgRole: effectiveOrgRole,
+    allowDeveloperAiRuns,
+    assignment: input,
+  });
   return {
     userId: input.userId,
     name: input.user.name,
     email: input.user.email,
     image: input.user.image,
     role: input.role,
-    canRunAi: Boolean(input.canRunAi),
+    roleKey: resolved.roleKey ?? "SOFTWARE_DEVELOPER",
+    roleLabel: resolved.roleLabel ?? (input.role === "PROJECT_MANAGER" ? "Project Manager" : "Software Developer"),
+    roleDefinitionId: resolved.roleDefinitionId,
+    capabilities: resolved.assignedCapabilities,
+    ...(memberOrgRole ? { orgRole: memberOrgRole } : {}),
+    hasManagementAuthority:
+      effectiveOrgRole === "OWNER" ||
+      effectiveOrgRole === "ADMIN" ||
+      input.role === "PROJECT_MANAGER" ||
+      resolved.effectiveCapabilities.manageSettings,
+    canRunAi: Boolean(input.canRunAi || resolved.assignedCapabilities.initiateAiRuns),
     assignedAt: input.createdAt.toISOString(),
   };
 }
@@ -117,12 +194,18 @@ export function toProjectSummaryDto(
     description: string | null;
     status: ProjectStatus;
     allowDeveloperAiRuns?: boolean;
+    allowSelfAssignUnassigned?: boolean;
     createdAt: Date;
     updatedAt: Date;
     archivedAt: Date | null;
     roleAssignments: Array<{
       userId: string;
       role: ProjectRole;
+      roleKey?: string | null;
+      roleLabel?: string | null;
+      roleDefinitionId?: string | null;
+      capabilities?: unknown;
+      roleDefinition?: { id: string; name: string; baseRole: ProjectRole; capabilities: unknown } | null;
       canRunAi?: boolean;
       createdAt: Date;
       user: { id: string; name: string | null; email: string; image: string | null };
@@ -131,18 +214,22 @@ export function toProjectSummaryDto(
   actorUserId: string,
   actorOrgRole: OrganizationRole,
 ): ProjectSummaryDto {
-  const people = project.roleAssignments.map(toProjectPersonDto);
+  const people = project.roleAssignments.map((a) =>
+    toProjectPersonDto(a, a.userId === actorUserId ? actorOrgRole : undefined, project.allowDeveloperAiRuns),
+  );
   const projectManagers = people.filter((person) => person.role === "PROJECT_MANAGER");
-  const currentAssignment = people.find((person) => person.userId === actorUserId) ?? null;
-  const canManageProject =
-    actorOrgRole === "OWNER" ||
-    actorOrgRole === "ADMIN" ||
-    currentAssignment?.role === "PROJECT_MANAGER";
-  const allowDeveloperAiRuns = Boolean(project.allowDeveloperAiRuns);
-  const currentUserCanRunAi =
-    canManageProject ||
-    (currentAssignment?.role === "DEVELOPER" &&
-      (allowDeveloperAiRuns || Boolean(currentAssignment.canRunAi)));
+  const rawAssignment = project.roleAssignments.find((person) => person.userId === actorUserId) ?? null;
+  const resolved = resolveEffectiveProjectAssignment({
+    orgRole: actorOrgRole,
+    allowDeveloperAiRuns: project.allowDeveloperAiRuns,
+    assignment: rawAssignment,
+  });
+  const isOrgAdmin = actorOrgRole === "OWNER" || actorOrgRole === "ADMIN";
+  const currentUserCapabilities: ProjectCapabilities = isOrgAdmin
+    ? { ...OWNER_OR_ADMIN_CAPABILITIES }
+    : rawAssignment
+      ? resolved.effectiveCapabilities
+      : { ...UNASSIGNED_MEMBER_CAPABILITIES };
 
   return {
     id: project.id,
@@ -152,14 +239,18 @@ export function toProjectSummaryDto(
     slug: project.slug,
     description: project.description,
     status: project.status,
-    allowDeveloperAiRuns,
-    currentUserCanRunAi,
+    allowDeveloperAiRuns: Boolean(project.allowDeveloperAiRuns),
+    allowSelfAssignUnassigned: Boolean(project.allowSelfAssignUnassigned),
+    currentUserCanRunAi: resolved.canRunAi,
     createdAt: project.createdAt.toISOString(),
     updatedAt: project.updatedAt.toISOString(),
     archivedAt: project.archivedAt ? project.archivedAt.toISOString() : null,
     projectManagers,
-    currentUserProjectRole: currentAssignment?.role ?? null,
-    canManageProject,
+    currentUserProjectRole: resolved.projectRole,
+    currentUserRoleKey: resolved.roleKey,
+    currentUserRoleLabel: resolved.roleLabel,
+    currentUserCapabilities,
+    canManageProject: resolved.canManage,
   };
 }
 
@@ -173,6 +264,7 @@ export function toProjectDetailDto(
     description: string | null;
     status: ProjectStatus;
     allowDeveloperAiRuns?: boolean;
+    allowSelfAssignUnassigned?: boolean;
     createdAt: Date;
     updatedAt: Date;
     archivedAt: Date | null;
@@ -180,6 +272,11 @@ export function toProjectDetailDto(
     roleAssignments: Array<{
       userId: string;
       role: ProjectRole;
+      roleKey?: string | null;
+      roleLabel?: string | null;
+      roleDefinitionId?: string | null;
+      capabilities?: unknown;
+      roleDefinition?: { id: string; name: string; baseRole: ProjectRole; capabilities: unknown } | null;
       canRunAi?: boolean;
       createdAt: Date;
       user: { id: string; name: string | null; email: string; image: string | null };
@@ -189,7 +286,9 @@ export function toProjectDetailDto(
   actorOrgRole: OrganizationRole,
 ): ProjectDetailDto {
   const summary = toProjectSummaryDto(project, actorUserId, actorOrgRole);
-  const members = project.roleAssignments.map(toProjectPersonDto);
+  const members = project.roleAssignments.map((a) =>
+    toProjectPersonDto(a, a.userId === actorUserId ? actorOrgRole : undefined, project.allowDeveloperAiRuns),
+  );
   return {
     ...summary,
     createdBy: project.createdBy,

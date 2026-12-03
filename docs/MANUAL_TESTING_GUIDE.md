@@ -17,15 +17,11 @@ This step-by-step guide walks you through testing every major DevCollab workflow
    ```sh
    pnpm db:check
    ```
-3. Start the web and API servers:
+3. Start the web app (`:3000`), API (`:4000`), and background worker (`:4100` HTTP + `/terminal` + `/collab` WebSockets) together from one terminal (or launch individually via `pnpm dev:web`, `pnpm dev:api`, `pnpm dev:worker`):
    ```sh
    pnpm dev
    ```
-4. In a second terminal, start the background worker service (required for AI agent execution, Browser IDE workspaces, and real-time Yjs collaboration):
-   ```sh
-   pnpm dev:worker
-   ```
-5. Confirm all three services respond:
+4. Confirm all three services respond cleanly (if Docker is absent locally, sandboxes and isolated terminals stay safely disabled):
    - Web app: `http://localhost:3000`
    - API health: `http://localhost:4000/api/health` and readiness `http://localhost:4000/api/health/ready`
    - Worker health: `http://127.0.0.1:4100/health`
@@ -97,9 +93,9 @@ This step-by-step guide walks you through testing every major DevCollab workflow
 - **Steps:**
   1. Create 3 tasks (e.g., `Add rate limiter middleware` [`HIGH`, assigned to `QA Developer`], `Write onboarding guide` [`MEDIUM`], `Review webhook signatures` [`URGENT`]). Notice auto-generated keys `CORE-001`, `CORE-002`, `CORE-003`.
   2. Drag `CORE-001` from **Todo** to **In Progress**. Also change `CORE-002` status via the card's accessible **Move** `<select>` dropdown (`Keyboard: Tab -> Enter/Arrow keys`).
-  3. Switch to **List** view (`?view=list`), filter by `Priority`, `Mine`, and search `webhook`.
-  4. Open `CORE-001` detail drawer: add a comment, edit it, inspect the activity timeline, test **Archive**, verify it moves to archived filter, and **Restore** it.
-  5. Open global **My Tasks** (`/app/tasks`) in the Developer window to confirm assigned tasks appear across projects.
+  3. Switch seamlessly between **Board View** and **List View** directly inside the **Tasks** workspace, filter by `Priority`, `Mine`, and search titles/IDs.
+  4. Open `CORE-001` detail drawer (when assigned or managed; ordinary developers see a lock indicator on restricted unassigned/others' tasks unless self-claim is enabled in project settings): add a comment, edit it, inspect the activity timeline, test **Archive** / **Restore** in the overflow menu.
+  5. Open global **Tasks** (`/app/tasks`) in the Developer window to verify **Shared Tasks** visibility across projects, restricted task boundaries, and **My Tasks** filtering.
 - **Expected Result:** Status transitions persist across reloads, Kanban & List synchronize, activity entries record actor and timestamps cleanly.
 - **If it fails:** Check browser Console/Network PATCH responses on `/api/workspace/projects/[projectId]/tasks/[taskId]`.
 
@@ -116,7 +112,7 @@ This step-by-step guide walks you through testing every major DevCollab workflow
   3. Filter by `OPEN` / `CLOSED` / `MERGED` and search PR titles.
   4. Link `CORE-001` to a pull request and confirm the PR link appears inside task `CORE-001`.
 - **Expected Result:** Connected repository metadata and PR list populate cleanly; manual sync respects the 15s cooldown banner.
-- **If it fails:** Check `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, formatted `GITHUB_APP_PRIVATE_KEY`, and API logs.
+- **If it fails:** Check `GITHUB_APP_ID`, bare lowercase `GITHUB_APP_SLUG` (not a full URL), formatted `GITHUB_APP_PRIVATE_KEY`, and API logs.
 
 ---
 
@@ -144,7 +140,7 @@ This step-by-step guide walks you through testing every major DevCollab workflow
   4. Wait for the worker to move through `RUNNING` -> `AWAITING_REVIEW`.
   5. Inspect the generated unified diff proposal, verify sandbox test check status (`PASSED`, `FAILED`, or `UNAVAILABLE` if Docker is disabled), and click **Accept** or **Reject**.
 - **Expected Result:** Worker claims job atomically; secret/untracked `.env` files are excluded from context; proposals render with token/cost telemetry.
-- **If it fails:** Check `pnpm dev:worker` stdout, `AI_PROVIDER` / `AI_MODEL` / `AI_API_KEY`, and `AgentRun` events panel.
+- **If it fails:** Check `[worker]` logs from `pnpm dev`, `AI_PROVIDER` / `AI_MODEL` / `AI_API_KEY`, and `AgentRun` events panel.
 
 ---
 
@@ -152,7 +148,7 @@ This step-by-step guide walks you through testing every major DevCollab workflow
 
 - **Starting URL:** `http://localhost:3000/app/projects/[projectId]/ide`
 - **Steps:**
-  1. Ensure `pnpm dev:worker` is running (`Worker Reachable` badge shows green).
+  1. Ensure the worker is running via `pnpm dev` (or `pnpm dev:worker` so the `Worker Reachable` badge shows green).
   2. Click **Create Workspace**, name it `feature-ide-qa`, choose default branch, and open it.
   3. Expand folders in the File Explorer, open a source file in Monaco Editor, make a small edit, and press **Save** (`Ctrl+S`). Verify optimistic conflict handling if stale content hash is tested.
   4. Create a test file (`notes-qa.txt`), search across files in the Explorer search bar, rename it, then delete the scratch file.

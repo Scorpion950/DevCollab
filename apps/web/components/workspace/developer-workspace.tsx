@@ -1,4 +1,4 @@
-import { Columns3, FolderGit2, Layers3, ListTodo, ShieldCheck, UserRound } from "lucide-react";
+import { Columns3, FolderGit2, Layers3, ListTodo, Plus, ShieldCheck, UserRound, UsersRound } from "lucide-react";
 import type { OrganizationSummary, ProjectSummaryDto, UserSummary } from "@devcollab/shared";
 import { Button } from "@/components/ui/button";
 import { PendingLink } from "@/components/ui/pending-link";
@@ -34,7 +34,19 @@ export function DeveloperWorkspace({
           <Button asChild variant="secondary" size="compact">
             <PendingLink href="/app/tasks">
               <ListTodo size={15} />
-              My Tasks
+              Tasks
+            </PendingLink>
+          </Button>
+          <Button asChild variant="secondary" size="compact">
+            <PendingLink href="/app/members">
+              <UsersRound size={15} />
+              Members
+            </PendingLink>
+          </Button>
+          <Button asChild variant="secondary" size="compact">
+            <PendingLink href="/app/organizations/new">
+              <Plus size={15} />
+              Create Organization
             </PendingLink>
           </Button>
           <Button asChild variant="secondary" size="compact">
@@ -93,11 +105,23 @@ export function DeveloperWorkspace({
                 <div className="project-card-top">
                   <span className="project-key">{project.key}</span>
                   <div className="inline-actions" style={{ gap: ".35rem" }}>
-                    {project.currentUserProjectRole === "PROJECT_MANAGER" && (
-                      <span className="badge badge-accent">Project Manager</span>
-                    )}
-                    {project.currentUserProjectRole === "DEVELOPER" && (
-                      <span className="badge badge-sage">Developer</span>
+                    {project.currentUserRoleLabel ? (
+                      <span
+                        className={`badge ${
+                          project.currentUserProjectRole === "PROJECT_MANAGER" ? "badge-accent" : "badge-sage"
+                        }`}
+                      >
+                        {project.currentUserRoleLabel}
+                      </span>
+                    ) : (
+                      <>
+                        {project.currentUserProjectRole === "PROJECT_MANAGER" && (
+                          <span className="badge badge-accent">Project Manager</span>
+                        )}
+                        {project.currentUserProjectRole === "DEVELOPER" && (
+                          <span className="badge badge-sage">Developer</span>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>

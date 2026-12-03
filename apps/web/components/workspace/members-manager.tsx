@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { CircleAlert, CircleCheck, Crown, LogOut, MailPlus, Trash2 } from "lucide-react";
 import type { OrganizationMemberDto, OrganizationRole } from "@devcollab/shared";
 import {
@@ -41,6 +42,8 @@ export function MembersManager({
   actorRole: OrganizationRole;
   members: OrganizationMemberDto[];
 }) {
+  const router = useRouter();
+  const isAdminOrOwner = actorRole === "OWNER" || actorRole === "ADMIN";
   const [feedback, setFeedback] = useState<ActionState | null>(null);
   const [busy, startTransition] = useTransition();
   const [confirmState, setConfirmState] = useState<{
@@ -61,6 +64,10 @@ export function MembersManager({
       const res = await action();
       setFeedback(res);
       setConfirmState(null);
+      if (!res?.error) {
+        window.dispatchEvent(new Event("devcollab:permissions-sync"));
+        router.refresh();
+      }
     });
   }
 
@@ -69,11 +76,13 @@ export function MembersManager({
       <header className="page-header">
         <div>
           <p className="eyebrow">
-            <span className="index-mark" /> {orgName} · Team management
+            <span className="index-mark" /> {orgName} · {isAdminOrOwner ? "Team management" : "Team directory"}
           </p>
           <h1>Members</h1>
           <p className="page-subtitle">
-            Manage organization membership, roles, and ownership transfers for {orgName}.
+            {isAdminOrOwner
+              ? `Manage organization membership, roles, and ownership transfers for ${orgName}.`
+              : `Read-only team directory for ${orgName} showing permitted teammates, roles, and project assignments.`}
           </p>
         </div>
 
@@ -101,11 +110,13 @@ export function MembersManager({
           >
             <LogOut size={14} /> Leave organization
           </Button>
-          <Button asChild size="compact">
-            <Link href="/app/invitations">
-              <MailPlus size={15} /> Invite member
-            </Link>
-          </Button>
+          {isAdminOrOwner && (
+            <Button asChild size="compact">
+              <Link href="/app/invitations">
+                <MailPlus size={15} /> Invite member
+              </Link>
+            </Button>
+          )}
         </div>
       </header>
 
@@ -145,9 +156,9 @@ export function MembersManager({
               <tr>
                 <th>Member</th>
                 <th>Role</th>
-                <th>Status</th>
+                <th>Project assignments</th>
                 <th>Joined</th>
-                <th style={{ textAlign: "right" }}>Actions</th>
+                {isAdminOrOwner && <th style={{ textAlign: "right" }}>Actions</th>}
               </tr>
             </thead>
             <tbody>
@@ -161,6 +172,7 @@ export function MembersManager({
                   !isSelf &&
                   !isLastOwnerRow &&
                   (actorRole === "OWNER" || (actorRole === "ADMIN" && member.role === "MEMBER"));
+                const assignments = member.projectAssignments ?? [];
 
                 return (
                   <tr key={member.id}>
@@ -168,10 +180,10 @@ export function MembersManager({
                       <div className="member-cell">
                         <span className="avatar">{display.slice(0, 1).toUpperCase()}</span>
                         <div className="member-cell-text">
-                          <strong>
+                          <strong title={display}>
                             {display} {isSelf && <span className="badge">You</span>}
                           </strong>
-                          <small>{member.email}</small>
+                          <small title={member.email}>{member.email}</small>
                         </div>
                       </div>
                     </td>
@@ -181,13 +193,24 @@ export function MembersManager({
                       </span>
                     </td>
                     <td>
-                      <span className="badge badge-sage">{member.status}</span>
+                      {assignments.length === 0 ? (
+                        <span className="field-hint">No project assignments</span>
+                      ) : (
+                        <div className="inline-actions" style={{ gap: ".35rem", flexWrap: "wrap" }}>
+                          {assignments.map((a) => (
+                            <span key={a.projectId} className="badge badge-sage" title={`${a.projectName} · ${a.roleLabel}`}>
+                              <span className="mono-font" style={{ fontSize: ".72rem" }}>{a.projectKey}</span> · {a.roleLabel}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </td>
-                    <td style={{ fontFamily: "var(--mono-font)", fontSize: ".78rem" }}>
+                    <td style={{ fontFamily: "var(--mono-font)", fontSize: ".78rem", whiteSpace: "nowrap" }}>
                       {formatDate(member.joinedAt)}
                     </td>
-                    <td style={{ textAlign: "right" }}>
-                      <div className="inline-actions" style={{ justifyContent: "flex-end" }}>
+                    {isAdminOrOwner && (
+                      <td style={{ textAlign: "right" }}>
+                        <div className="inline-actions" style={{ justifyContent: "flex-end" }}>
                         {canOwnerChangeRole && member.role !== "ADMIN" && (
                           <Button
                             type="button"
@@ -267,6 +290,7 @@ export function MembersManager({
                         )}
                       </div>
                     </td>
+                    )}
                   </tr>
                 );
               })}

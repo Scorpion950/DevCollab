@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useTransition, type ReactNode } from "react";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   Building2,
   Check,
@@ -42,7 +42,7 @@ function buildBreadcrumbs(pathname: string, orgName: string | null) {
   if (pathname === "/app") {
     parts.push({ label: "Overview" });
   } else if (pathname.startsWith("/app/tasks")) {
-    parts.push({ label: "My Tasks" });
+    parts.push({ label: "Tasks" });
   } else if (pathname.startsWith("/app/organizations/new")) {
     parts.push({ label: "New organization" });
   } else if (pathname.startsWith("/app/projects/")) {
@@ -110,22 +110,93 @@ export function AppShell({
   organizations,
   activeOrganization,
   managedProjects,
+  permissionsVersion,
   children,
 }: {
   user: UserSummary;
   organizations: OrganizationSummary[];
   activeOrganization: OrganizationSummary | null;
   managedProjects: ManagedProjectRef[];
+  permissionsVersion?: string;
   children: ReactNode;
 }) {
   const pathname = usePathname();
+  const router = useRouter();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [switchError, setSwitchError] = useState<string | null>(null);
   const [isSwitching, startSwitch] = useTransition();
   const switcherRef = useRef<HTMLDivElement>(null);
   const drawerBtnRef = useRef<HTMLButtonElement>(null);
+  const lastSyncCheckRef = useRef<number>(0);
+  const syncVersionRef = useRef<string>(
+    permissionsVersion ??
+      `${activeOrganization?.id ?? ""}:${activeOrganization?.role ?? ""}:${managedProjects.map((p) => p.id).join(",")}`,
+  );
+  const refreshInFlightRef = useRef<boolean>(false);
   const { theme, toggleTheme } = useWorkspaceTheme();
+
+  useEffect(() => {
+    syncVersionRef.current =
+      permissionsVersion ??
+      `${activeOrganization?.id ?? ""}:${activeOrganization?.role ?? ""}:${managedProjects.map((p) => p.id).join(",")}`;
+    refreshInFlightRef.current = false;
+  }, [permissionsVersion, activeOrganization?.id, activeOrganization?.role, managedProjects]);
+
+  useEffect(() => {
+    let active = true;
+
+    async function checkPermissionsSync(force = false) {
+      const now = Date.now();
+      if (refreshInFlightRef.current) return;
+      if (!force && now - lastSyncCheckRef.current < 15_000) return;
+      lastSyncCheckRef.current = now;
+
+      try {
+        const res = await fetch("/api/workspace/bootstrap", { cache: "no-store" });
+        if (!res.ok || !active) return;
+        const fresh = (await res.json()) as {
+          permissionsVersion?: string;
+          activeOrganization?: OrganizationSummary | null;
+          managedProjects?: ManagedProjectRef[];
+        };
+        const nextVersion =
+          fresh.permissionsVersion ??
+          `${fresh.activeOrganization?.id ?? ""}:${fresh.activeOrganization?.role ?? ""}:${(fresh.managedProjects ?? []).map((p) => p.id).join(",")}`;
+        if (nextVersion && nextVersion !== syncVersionRef.current && active) {
+          syncVersionRef.current = nextVersion;
+          refreshInFlightRef.current = true;
+          router.refresh();
+        }
+      } catch {
+        // Ignore transient network failures during background sync checks
+      }
+    }
+
+    function onFocus() {
+      void checkPermissionsSync(false);
+    }
+    function onVisibility() {
+      if (document.visibilityState === "visible") {
+        void checkPermissionsSync(false);
+      }
+    }
+    function onForceSync() {
+      void checkPermissionsSync(true);
+    }
+
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("devcollab:permissions-sync", onForceSync);
+    void checkPermissionsSync(false);
+
+    return () => {
+      active = false;
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("devcollab:permissions-sync", onForceSync);
+    };
+  }, [pathname, router]);
 
   useEffect(() => {
     function handleOutside(event: MouseEvent) {
@@ -284,15 +355,26 @@ export function AppShell({
           </p>
 
           {!activeOrganization ? (
-            <PendingLink
-              href="/app"
-              className="sidebar-link"
-              aria-current={isActive("/app") ? "page" : undefined}
-              onClick={() => setDrawerOpen(false)}
-            >
-              <Building2 size={17} />
-              Setup organization
-            </PendingLink>
+            <>
+              <PendingLink
+                href="/app"
+                className="sidebar-link"
+                aria-current={isActive("/app") ? "page" : undefined}
+                onClick={() => setDrawerOpen(false)}
+              >
+                <Building2 size={17} />
+                Setup organization
+              </PendingLink>
+              <PendingLink
+                href="/app/organizations/new"
+                className="sidebar-link"
+                aria-current={isActive("/app/organizations/new") ? "page" : undefined}
+                onClick={() => setDrawerOpen(false)}
+              >
+                <Plus size={17} />
+                Create organization
+              </PendingLink>
+            </>
           ) : (
             <>
               <PendingLink
@@ -320,7 +402,16 @@ export function AppShell({
                 onClick={() => setDrawerOpen(false)}
               >
                 <ListTodo size={17} />
-                My Tasks
+                Tasks
+              </PendingLink>
+              <PendingLink
+                href="/app/members"
+                className="sidebar-link"
+                aria-current={isActive("/app/members") ? "page" : undefined}
+                onClick={() => setDrawerOpen(false)}
+              >
+                <UsersRound size={17} />
+                Members
               </PendingLink>
               {isOrgAdmin && (
                 <>
@@ -332,15 +423,6 @@ export function AppShell({
                   >
                     <BarChart3 size={17} />
                     Analytics
-                  </PendingLink>
-                  <PendingLink
-                    href="/app/members"
-                    className="sidebar-link"
-                    aria-current={isActive("/app/members") ? "page" : undefined}
-                    onClick={() => setDrawerOpen(false)}
-                  >
-                    <UsersRound size={17} />
-                    Members
                   </PendingLink>
                   <PendingLink
                     href="/app/invitations"

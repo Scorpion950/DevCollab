@@ -54,13 +54,16 @@ export class ProjectTasksController {
       limit?: string;
     },
   ) {
-    if (!request.userId || !request.orgContext) throw new UnauthorizedException();
+    if (!request.userId || !request.orgContext || !request.projectContext) {
+      throw new UnauthorizedException();
+    }
     return this.tasks.listProjectTasks(
       orgId,
       projectId,
       request.userId,
       request.orgContext.membership.role,
       query,
+      { projectContext: request.projectContext },
     );
   }
 
@@ -85,7 +88,7 @@ export class ProjectTasksController {
     if (!request.userId || !request.projectContext) throw new UnauthorizedException();
     return this.tasks.createTask(
       request.userId,
-      request.projectContext.canManage,
+      { projectContext: request.projectContext },
       orgId,
       projectId,
       body ?? {},
@@ -107,7 +110,7 @@ export class ProjectTasksController {
       projectId,
       taskId,
       request.userId,
-      request.projectContext.canManage,
+      { projectContext: request.projectContext },
       request.projectContext.canRunAi,
     );
   }
@@ -134,11 +137,30 @@ export class ProjectTasksController {
     if (!request.userId || !request.projectContext) throw new UnauthorizedException();
     return this.tasks.updateTask(
       request.userId,
-      request.projectContext.canManage,
+      { projectContext: request.projectContext },
       orgId,
       projectId,
       taskId,
       body ?? {},
+    );
+  }
+
+  @Post(":taskId/claim")
+  @RequireProjectAccess("view")
+  @UseGuards(WriteRateLimitGuard)
+  async claim(
+    @Req() request: ScopedRequest,
+    @Param("orgId") orgId: string,
+    @Param("projectId") projectId: string,
+    @Param("taskId") taskId: string,
+  ) {
+    if (!request.userId || !request.projectContext) throw new UnauthorizedException();
+    return this.tasks.claimUnassignedTask(
+      request.userId,
+      { projectContext: request.projectContext },
+      orgId,
+      projectId,
+      taskId,
     );
   }
 
@@ -154,7 +176,7 @@ export class ProjectTasksController {
     if (!request.userId || !request.projectContext) throw new UnauthorizedException();
     return this.tasks.setArchiveState(
       request.userId,
-      request.projectContext.canManage,
+      { projectContext: request.projectContext },
       orgId,
       projectId,
       taskId,
@@ -174,7 +196,7 @@ export class ProjectTasksController {
     if (!request.userId || !request.projectContext) throw new UnauthorizedException();
     return this.tasks.setArchiveState(
       request.userId,
-      request.projectContext.canManage,
+      { projectContext: request.projectContext },
       orgId,
       projectId,
       taskId,
@@ -194,7 +216,7 @@ export class ProjectTasksController {
     if (!request.userId || !request.projectContext) throw new UnauthorizedException();
     return this.tasks.listComments(
       request.userId,
-      request.projectContext.canManage,
+      { projectContext: request.projectContext },
       orgId,
       projectId,
       taskId,
@@ -214,7 +236,7 @@ export class ProjectTasksController {
     if (!request.userId || !request.projectContext) throw new UnauthorizedException();
     return this.tasks.addComment(
       request.userId,
-      request.projectContext.canManage,
+      { projectContext: request.projectContext },
       orgId,
       projectId,
       taskId,
@@ -236,7 +258,7 @@ export class ProjectTasksController {
     if (!request.userId || !request.projectContext) throw new UnauthorizedException();
     return this.tasks.editComment(
       request.userId,
-      request.projectContext.canManage,
+      { projectContext: request.projectContext },
       orgId,
       projectId,
       taskId,
@@ -258,7 +280,7 @@ export class ProjectTasksController {
     if (!request.userId || !request.projectContext) throw new UnauthorizedException();
     return this.tasks.deleteComment(
       request.userId,
-      request.projectContext.canManage,
+      { projectContext: request.projectContext },
       orgId,
       projectId,
       taskId,
@@ -270,11 +292,19 @@ export class ProjectTasksController {
   @RequireProjectAccess("view")
   @Header("Cache-Control", "private, no-store")
   async listActivity(
+    @Req() request: ScopedRequest,
     @Param("orgId") orgId: string,
     @Param("projectId") projectId: string,
     @Param("taskId") taskId: string,
   ) {
-    return this.tasks.listActivity(orgId, projectId, taskId);
+    if (!request.userId || !request.projectContext) throw new UnauthorizedException();
+    return this.tasks.listActivity(
+      orgId,
+      projectId,
+      taskId,
+      request.userId,
+      { projectContext: request.projectContext },
+    );
   }
 
   @Post(":taskId/pull-requests")
@@ -287,12 +317,15 @@ export class ProjectTasksController {
     @Param("taskId") taskId: string,
     @Body() body: { pullRequestId?: unknown },
   ) {
-    if (!request.userId || !this.github) throw new UnauthorizedException();
+    if (!request.userId || !this.github || !request.projectContext) throw new UnauthorizedException();
     const pullRequestId = requireRequiredId(body?.pullRequestId, "Pull request ID");
-    return this.github.linkTaskAndPullRequest(request.userId, orgId, projectId, {
-      taskId,
-      pullRequestId,
-    });
+    return this.github.linkTaskAndPullRequest(
+      request.userId,
+      orgId,
+      projectId,
+      { taskId, pullRequestId },
+      request.projectContext,
+    );
   }
 
   @Delete(":taskId/pull-requests/:pullRequestId")
@@ -305,11 +338,14 @@ export class ProjectTasksController {
     @Param("taskId") taskId: string,
     @Param("pullRequestId") pullRequestId: string,
   ) {
-    if (!request.userId || !this.github) throw new UnauthorizedException();
-    return this.github.unlinkTaskAndPullRequest(request.userId, orgId, projectId, {
-      taskId,
-      pullRequestId,
-    });
+    if (!request.userId || !this.github || !request.projectContext) throw new UnauthorizedException();
+    return this.github.unlinkTaskAndPullRequest(
+      request.userId,
+      orgId,
+      projectId,
+      { taskId, pullRequestId },
+      request.projectContext,
+    );
   }
 }
 
@@ -318,15 +354,49 @@ export class ProjectTasksController {
 export class MyTasksController {
   constructor(private readonly tasks: TasksService) {}
 
+  @Get()
+  @Header("Cache-Control", "private, no-store")
+  async shared(
+    @Req() request: IdentityRequest,
+    @Query()
+    query: {
+      orgId?: string;
+      scope?: string;
+      filter?: string;
+      view?: string;
+      projectId?: string;
+      status?: string;
+      priority?: string;
+      assigneeId?: string;
+      due?: string;
+      search?: string;
+      sort?: string;
+    },
+  ) {
+    if (!request.userId) throw new UnauthorizedException();
+    return this.tasks.getMyTasks(request.userId, { view: query.view ?? "all", ...query });
+  }
+
   @Get("mine")
   @Header("Cache-Control", "private, no-store")
   async mine(
     @Req() request: IdentityRequest,
-    @Query("orgId") orgId?: string,
-    @Query("scope") scope?: string,
-    @Query("filter") filter?: string,
+    @Query()
+    query: {
+      orgId?: string;
+      scope?: string;
+      filter?: string;
+      view?: string;
+      projectId?: string;
+      status?: string;
+      priority?: string;
+      assigneeId?: string;
+      due?: string;
+      search?: string;
+      sort?: string;
+    },
   ) {
     if (!request.userId) throw new UnauthorizedException();
-    return this.tasks.getMyTasks(request.userId, { orgId, scope, filter });
+    return this.tasks.getMyTasks(request.userId, query);
   }
 }

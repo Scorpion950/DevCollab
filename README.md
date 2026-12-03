@@ -9,11 +9,11 @@ DevCollab is a collaborative software engineering workspace where human develope
 ## Key Features
 
 - **Authentication & Sessions:** Email/password registration and sign-in (`@node-rs/argon2` Argon2id hashing + DB-backed failed-login rate limiting), optional Google and GitHub OAuth via Auth.js v5, encrypted JWT sessions backed by server-side session revocation records on logout, and short-lived HS256 assertions between Web, API, and Worker.
-- **Organizations & Fine-Grained RBAC:** Multi-organization workspaces with organization switching, **Owner / Admin / Member** hierarchy, last-Owner protection, ownership transfer, SHA-256 hashed single-use invitations, and separate **Project Manager / Developer** project roles.
-- **Project Management, Kanban & Search:** Project key task identifiers (`KEY-001`), drag-and-drop and keyboard-accessible Kanban board, synchronized List view, **My Tasks** cross-project dashboard, task comments with edit/moderation controls, task archiving/restore, and full activity history.
+- **Organizations & Fine-Grained RBAC:** Multi-organization workspaces with organization switching and **Create Organization** available to any authenticated user without disturbing existing memberships; **Owner / Admin / Member** hierarchy with a read-only **Team Directory** on `/app/members` for members; last-Owner protection and ownership transfer; SHA-256 hashed single-use invitations; `permissionsVersion`-synchronized role updates; and **13 predefined project roles plus Custom Project Roles** separating role names from explicit project capabilities.
+- **Project Management, Kanban & Shared Tasks:** Project key task identifiers (`KEY-001`), unified project **Tasks** workspace switching client-side between **Board View** and **List View** without reloading, cross-project **Shared Tasks** (`/app/tasks`) supporting shared organization/project visibility alongside a **My Tasks** filter, strict per-task detail access controls with optional project-level unassigned task self-claiming (`allowSelfAssignUnassigned`), compact task detail drawer with scroll lock and overflow actions menu, task comments with edit/moderation controls, task archiving/restore, and full activity history.
 - **GitHub Integration & Internal Code Review:** Per-project GitHub App repository connection (separate from OAuth login), repository sync with cooldown, pull request filtering/search, unified and side-by-side diff viewer, commit-SHA-aware internal review decisions and line threads (never pushed to GitHub), task-to-PR links, and HMAC-SHA256 webhook verification with delivery deduplication.
 - **AI Coding Agents & Human Approval Gates:** Auditable `QUEUED -> PLANNING -> AWAITING_APPROVAL -> RUNNING -> AWAITING_REVIEW -> COMPLETED` lifecycle, `.gitignore` and secret-excluding context selection, stale-context plan approval checks, strict unified diff validation, revision history, and per-stage token telemetry.
-- **Browser IDE, Local Git & Isolated Terminal:** Multi-tab lazy-loaded Monaco Editor backed by persistent `DevWorkspace` lifecycles, optimistic conflict checks, File Explorer CRUD & search inside strict symlink/path boundaries, local Git stage/unstage/commit/branch controls (without auto-pushing), snapshot checkpoints, and xterm.js terminal strictly gated on hardened Docker availability.
+- **Browser IDE, Local Git & Isolated Terminal:** Fast **Open IDE** navigation (`PendingLink` transition feedback, route loading shell, cached worker runtime capability probing, and dynamic lazy-loading for Yjs collaboration, diff viewer, and AI Assistant panes), multi-tab Monaco Editor backed by persistent `DevWorkspace` lifecycles, optimistic conflict checks, File Explorer CRUD & search inside strict symlink/path boundaries, local Git stage/unstage/commit/branch controls (without auto-pushing), snapshot checkpoints, and xterm.js terminal strictly gated on hardened Docker availability (`SANDBOX_ENABLED=false` / `WORKSPACE_TERMINAL_ENABLED=false` when Docker is absent).
 - **Real-Time Collaboration & Repository-Aware AI Assistant:** Private Yjs CRDT collaborative coding sessions (`y-monaco` + Worker `/collab` WebSocket gateway with durable `.bin` snapshots, `OWNER` / `EDITOR` / read-only `VIEWER` roles, live awareness cursors, and instant revocation), plus streaming SSE IDE AI Assistant (`OpenAI` / `Anthropic` / `OpenAI-compatible`) with cancellation, clickable citations, and conflict-checked patch proposals.
 - **Engineering Analytics, Pricing & Budgets:** Role-scoped views across **Organization Analytics** (`/app/analytics`, `OWNER`/`ADMIN`), **Project Analytics** (`/app/projects/[projectId]/analytics`), and **Personal Insights** (`/app/tasks?view=insights`), with versioned `AiModelPricing`, advisory weekly/monthly budgets, honest unknown/unpriced states, timezone-aware date filtering, and formula-safe RFC-4180 CSV exports.
 
@@ -55,7 +55,7 @@ Each runtime package loads its own `.env` / `.env.local` file; [`.env.example`](
 
 | Package | Template | Target File | Purpose |
 | --- | --- | --- | --- |
-| Database | [`packages/database/.env.example`](packages/database/.env.example) | `packages/database/.env` | Neon `DIRECT_URL` (migrations) & pooled `DATABASE_URL` |
+| Database | [`packages/database/.env.example`](packages/database/.env.example) | `packages/database/.env` | Neon `DIRECT_URL` (migrations) & pooled `DATABASE_URL` (`sslmode=verify-full`) |
 | Web | [`apps/web/.env.example`](apps/web/.env.example) | `apps/web/.env.local` | `DATABASE_URL`, `AUTH_URL`, `AUTH_TRUST_HOST`, `AUTH_SECRET`, `INTERNAL_AUTH_SECRET`, `API_BASE_URL`, OAuth |
 | API | [`apps/api/.env.example`](apps/api/.env.example) | `apps/api/.env` | `PORT=4000`, `DATABASE_URL`, `INTERNAL_AUTH_SECRET`, `CORS_ORIGINS`, Worker URLs, GitHub App, AI provider |
 | Worker | [`apps/worker/.env.example`](apps/worker/.env.example) | `apps/worker/.env` | `WORKER_PORT=4100`, `DATABASE_URL`, `INTERNAL_AUTH_SECRET`, workspace dirs, Docker isolation flags, GitHub/AI |
@@ -88,19 +88,13 @@ Use `pnpm db:migrate` only when authoring new schema migrations during developme
 
 ## Local Development & Worker Execution
 
-Start the Next.js Web app (`:3000`) and NestJS API (`:4000`):
+Start the Next.js Web app (`:3000`), NestJS API (`:4000`), and background Worker (`:4100` HTTP + `/terminal` + `/collab` WebSockets) together from a single command via [`scripts/dev.mjs`](scripts/dev.mjs) (after building shared workspace packages once and checking for port conflicts):
 
 ```sh
 pnpm dev
 ```
 
-*(On Windows PowerShell/CMD, use `pnpm.cmd dev`.)*
-
-Start the background Worker service (`:4100` HTTP + `/terminal` + `/collab` WebSockets) in a separate terminal:
-
-```sh
-pnpm dev:worker
-```
+*(On Windows PowerShell/CMD, use `pnpm.cmd dev`. Individual apps can still be launched separately with `pnpm dev:web`, `pnpm dev:api`, and `pnpm dev:worker` when needed; keep optional override variables commented out in `apps/worker/.env` so shared `apps/api/.env` AI/GitHub settings are inherited cleanly.)*
 
 For production verification locally:
 
@@ -115,7 +109,7 @@ pnpm start:worker
 ## GitHub App, AI Provider & OAuth Notes
 
 - **OAuth Login (optional):** Configure `AUTH_GOOGLE_*` and/or `AUTH_GITHUB_*` in `apps/web/.env.local` with callback URLs `http://localhost:3000/api/auth/callback/{google|github}` (or your production domain).
-- **GitHub App Integration (optional):** Create a GitHub App with **Read-only** permissions for **Contents**, **Metadata**, and **Pull requests**. Set **Setup URL** to `https://<web-origin>/api/workspace/integrations/github/callback` and subscribe to **Pull request**, **Pull request review**, **Installation**, and **Installation repositories** pointing to `/api/webhooks/github`. Put `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY`, and `GITHUB_WEBHOOK_SECRET` into `apps/api/.env` (plus App ID & Private Key in `apps/worker/.env`).
+- **GitHub App Integration (optional):** Create a GitHub App with **Read-only** permissions for **Contents**, **Metadata**, and **Pull requests**. Set **Setup URL** to `https://<web-origin>/api/workspace/integrations/github/callback` and subscribe to **Pull request**, **Pull request review**, **Installation**, and **Installation repositories** pointing to `/api/webhooks/github`. Put `GITHUB_APP_ID`, `GITHUB_APP_SLUG` (bare slug such as `devcollab-scorpion950`, validated during startup config loading), `GITHUB_APP_PRIVATE_KEY` (`\n`-escaped PEM supported), and `GITHUB_WEBHOOK_SECRET` into `apps/api/.env` (plus App ID & Private Key in `apps/worker/.env`).
 - **AI Provider (optional):** Set `AI_PROVIDER` (`openai`, `anthropic`, or `openai-compatible`), `AI_MODEL`, and `AI_API_KEY` (plus optional `AI_API_BASE_URL` / `AI_PRICE_*`) in both `apps/api/.env` and `apps/worker/.env`.
 
 ---

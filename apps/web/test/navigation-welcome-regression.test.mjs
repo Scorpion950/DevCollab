@@ -681,6 +681,32 @@ test("Real browser navigation, zero blank welcome, click/reload recovery, and 30
       submitBtn?.click();
     })()`);
     await cdp.waitFor(
+      async () => {
+        const progressed = await cdp.evalJson(`(() => {
+          const btn = [...document.querySelectorAll('button')].find(b => /Continue without repository/i.test(b.textContent || ''));
+          if (btn) { btn.click(); return true; }
+          return false;
+        })()`);
+        return progressed;
+      },
+      15_000,
+      150,
+      "project wizard step 2 (GitHub)",
+    );
+    await cdp.waitFor(
+      async () => {
+        const finished = await cdp.evalJson(`(() => {
+          const btn = [...document.querySelectorAll('button')].find(b => /Open Overview/i.test(b.textContent || ''));
+          if (btn) { btn.click(); return true; }
+          return false;
+        })()`);
+        return finished;
+      },
+      15_000,
+      150,
+      "project wizard step 3 (Team & Roles)",
+    );
+    await cdp.waitFor(
       () => cdp.evalJson(`/^\\/app\\/projects\\/[^/]+$/.test(location.pathname) && Boolean(document.querySelector('.project-subnav')) && Boolean(document.body?.innerText?.includes('Core Platform'))`),
       20_000,
       100,

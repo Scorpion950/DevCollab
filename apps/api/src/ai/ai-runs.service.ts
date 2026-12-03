@@ -165,6 +165,7 @@ export class AiRunsService {
     projectId: string,
     projectContext: ProjectContext,
     taskId?: string,
+    actorUserId?: string,
   ): Promise<AgentCapabilityStatusDto> {
     const ai = this.aiConfig.getConfiguration();
     const [repo, sandbox, workerStatus, task, activeTaskRun] = await Promise.all([
@@ -177,7 +178,7 @@ export class AiRunsService {
       taskId
         ? this.db.prisma.task.findFirst({
             where: { id: taskId, organizationId: orgId, projectId },
-            select: { id: true, archivedAt: true },
+            select: { id: true, archivedAt: true, assigneeId: true },
           })
         : Promise.resolve(null),
       taskId
@@ -223,6 +224,16 @@ export class AiRunsService {
       blockingReasons.push("Task not found in this project.");
     } else if (task?.archivedAt) {
       blockingReasons.push("Task is archived; restore it before running AI agents.");
+    } else if (
+      task &&
+      actorUserId &&
+      projectContext.capabilities &&
+      !projectContext.capabilities.manageTasks &&
+      !(projectContext.capabilities.openAssignedTasks && task.assigneeId === actorUserId)
+    ) {
+      blockingReasons.push(
+        "AI runs on this task are restricted to the assignee, project managers, or admins.",
+      );
     }
     if (activeTaskRun) {
       blockingReasons.push(`An AI run is already active for this task (${activeTaskRun.status}).`);
@@ -296,10 +307,15 @@ export class AiRunsService {
         projectId,
         taskId,
         actorUserId,
-        projectContext.canManage,
+        {
+          canManage: projectContext.canManage,
+          canRunAi: projectContext.canRunAi,
+          capabilities: projectContext.capabilities,
+          projectContext,
+        },
         projectContext.canRunAi,
       ),
-      this.getCapabilityStatus(orgId, projectId, projectContext, taskId),
+      this.getCapabilityStatus(orgId, projectId, projectContext, taskId, actorUserId),
       this.db.prisma.agentRun.findMany({
         where: { organizationId: orgId, projectId, taskId },
         orderBy: [{ createdAt: "desc" }],
@@ -317,7 +333,7 @@ export class AiRunsService {
         : runs[0]?.id ?? null;
 
     const selectedRun = targetRunId
-      ? await this.getRunDetail(orgId, projectId, targetRunId, projectContext)
+      ? await this.getRunDetail(orgId, projectId, targetRunId, projectContext, actorUserId)
       : null;
 
     return {
@@ -380,10 +396,22 @@ export class AiRunsService {
     const ai = this.aiConfig.getConfiguration();
     const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
 
-    const [task, repo, activeTaskRun, orgActiveRuns, orgHourlyRuns] = await Promise.all([
-      this.db.prisma.task.findFirst({
-        where: { id: taskId, organizationId: orgId, projectId },
-      }),
+    const task = await this.db.prisma.task.findFirst({
+      where: { id: taskId, organizationId: orgId, projectId },
+    });
+    if (!task) {
+      throw new NotFoundException("Task not found in this project.");
+    }
+    if (
+      projectContext.capabilities &&
+      !projectContext.capabilities.manageTasks &&
+      !(projectContext.capabilities.openAssignedTasks && task.assigneeId === actorUserId)
+    ) {
+      throw new ForbiddenException(
+        "Running AI agents on this task is restricted to the task assignee, project managers, or admins.",
+      );
+    }
+    const [repo, activeTaskRun, orgActiveRuns, orgHourlyRuns] = await Promise.all([
       this.db.prisma.projectRepository.findFirst({
         where: { organizationId: orgId, projectId, status: "CONNECTED" },
         include: { installation: true },
@@ -560,6 +588,7 @@ export class AiRunsService {
     projectId: string,
     runId: string,
     projectContext: ProjectContext,
+    actorUserId?: string,
   ): Promise<AgentRunDetailDto> {
     const [run, connectedRepo] = await Promise.all([
       this.db.prisma.agentRun.findFirst({
@@ -568,6 +597,7 @@ export class AiRunsService {
           triggeredBy: { select: USER_SELECT },
           task: {
             select: {
+              assigneeId: true,
               identifier: true,
               title: true,
               description: true,
@@ -605,6 +635,16 @@ export class AiRunsService {
 
     if (!run) {
       throw new NotFoundException("AI run not found in this project.");
+    }
+    if (
+      actorUserId &&
+      projectContext.capabilities &&
+      !projectContext.capabilities.manageTasks &&
+      !(projectContext.capabilities.openAssignedTasks && run.task?.assigneeId === actorUserId)
+    ) {
+      throw new ForbiddenException(
+        "AI run details for this task are restricted to the assignee, project managers, or admins.",
+      );
     }
 
     const stale = this.evaluateStaleContext(

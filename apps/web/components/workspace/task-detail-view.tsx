@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Archive,
@@ -15,6 +15,7 @@ import {
   History,
   Link2,
   MessageSquare,
+  MoreHorizontal,
   Pencil,
   Send,
   Sparkles,
@@ -32,6 +33,7 @@ import type {
   TaskStatus,
 } from "@devcollab/shared";
 import { Button } from "@/components/ui/button";
+import { PendingLink } from "@/components/ui/pending-link";
 import { AgentRunStatusBadge, formatUsd } from "./ai-badges";
 import { ConfirmDialog } from "./confirm-dialog";
 import { PullRequestStateBadge } from "./github-badges";
@@ -81,6 +83,8 @@ export function TaskDetailView({
   const [savingField, setSavingField] = useState(false);
   const [commentBusy, setCommentBusy] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [overflowOpen, setOverflowOpen] = useState(false);
+  const overflowRef = useRef<HTMLDivElement | null>(null);
   const [linkPickerOpen, setLinkPickerOpen] = useState(false);
   const [availablePrs, setAvailablePrs] = useState<PullRequestSummaryDto[]>([]);
   const [loadingPrs, setLoadingPrs] = useState(false);
@@ -101,6 +105,17 @@ export function TaskDetailView({
     setError(null);
     setNotice(null);
   }, [initialTask]);
+
+  useEffect(() => {
+    if (!overflowOpen) return;
+    function onPointerDown(event: MouseEvent) {
+      if (overflowRef.current && !overflowRef.current.contains(event.target as Node)) {
+        setOverflowOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [overflowOpen]);
 
   const isDirty =
     (editingTitle && titleDraft.trim() !== task.title) ||
@@ -412,52 +427,92 @@ export function TaskDetailView({
           {task.archivedAt && <span className="badge badge-warm">Archived</span>}
         </div>
 
-        <div className="inline-actions">
+        <div className="inline-actions task-detail-actions">
           <Button asChild variant="secondary" size="compact">
-            <Link
+            <PendingLink
               href={`/app/projects/${encodeURIComponent(projectId)}/ide?taskId=${encodeURIComponent(task.id)}`}
+              pendingText="Opening IDE…"
             >
               <Code2 size={14} /> Open IDE
-            </Link>
+            </PendingLink>
           </Button>
           <Button asChild size="compact" variant={task.canRunAi && !task.archivedAt ? "primary" : "secondary"}>
-            <Link
+            <PendingLink
               href={`/app/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(task.id)}/agent`}
+              pendingText="Opening AI…"
             >
               <Sparkles size={14} />{" "}
               {task.latestAgentRun ? "AI Workspace" : task.canRunAi && !task.archivedAt ? "Run with AI" : "AI Runs"}
-            </Link>
+            </PendingLink>
           </Button>
-          <Button type="button" variant="secondary" size="compact" onClick={copyDirectLink}>
-            {copiedLink ? <Check size={14} /> : <Copy size={14} />}
-            {copiedLink ? "Copied" : "Copy link"}
-          </Button>
-          {inDrawer && (
-            <Button asChild variant="secondary" size="compact">
-              <Link href={directHref}>
-                <ExternalLink size={14} /> Open page
-              </Link>
-            </Button>
-          )}
-          {task.canArchiveTask && (
+
+          <div
+            ref={overflowRef}
+            className="action-overflow-wrap"
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && overflowOpen) {
+                e.stopPropagation();
+                setOverflowOpen(false);
+              }
+            }}
+          >
             <Button
               type="button"
               variant="secondary"
               size="compact"
-              disabled={savingField}
-              onClick={() => setArchiveConfirm(task.archivedAt ? "restore" : "archive")}
+              aria-haspopup="menu"
+              aria-expanded={overflowOpen}
+              aria-label="More task actions"
+              onClick={() => setOverflowOpen((v) => !v)}
             >
-              {task.archivedAt ? (
-                <>
-                  <ArchiveRestore size={14} /> Restore
-                </>
-              ) : (
-                <>
-                  <Archive size={14} /> Archive
-                </>
-              )}
+              <MoreHorizontal size={15} />
+              <span>More</span>
             </Button>
-          )}
+            {overflowOpen && (
+              <div className="action-overflow-menu" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="action-overflow-item"
+                  onClick={() => {
+                    void copyDirectLink();
+                    setOverflowOpen(false);
+                  }}
+                >
+                  {copiedLink ? <Check size={14} /> : <Copy size={14} />}
+                  <span>{copiedLink ? "Link copied" : "Copy task link"}</span>
+                </button>
+                {inDrawer && (
+                  <PendingLink
+                    href={directHref}
+                    role="menuitem"
+                    className="action-overflow-item"
+                    pendingText="Opening page…"
+                    onClick={() => setOverflowOpen(false)}
+                  >
+                    <ExternalLink size={14} />
+                    <span>Open full page</span>
+                  </PendingLink>
+                )}
+                {task.canArchiveTask && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="action-overflow-item"
+                    disabled={savingField}
+                    onClick={() => {
+                      setOverflowOpen(false);
+                      setArchiveConfirm(task.archivedAt ? "restore" : "archive");
+                    }}
+                  >
+                    {task.archivedAt ? <ArchiveRestore size={14} /> : <Archive size={14} />}
+                    <span>{task.archivedAt ? "Restore task" : "Archive task"}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
           {inDrawer && onCloseDrawer && (
             <button
               type="button"
@@ -731,12 +786,13 @@ export function TaskDetailView({
                 <Bot size={17} /> AI Coding Agent
               </h2>
               <Button asChild variant="secondary" size="compact">
-                <Link
+                <PendingLink
                   href={`/app/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(task.id)}/agent`}
+                  pendingText="Opening AI…"
                 >
                   <Sparkles size={13} />{" "}
                   {task.latestAgentRun ? "Open AI Workspace" : "Run with AI"}
-                </Link>
+                </PendingLink>
               </Button>
             </div>
 
@@ -939,7 +995,7 @@ export function TaskDetailView({
               <select
                 className="field-select"
                 value={task.assignee?.id ?? ""}
-                disabled={!task.canEditTask || savingField}
+                disabled={!(task.canAssignTask ?? task.canArchiveTask) || savingField}
                 onChange={(e) => patchTask({ assigneeId: e.target.value || null })}
               >
                 <option value="">Unassigned</option>
@@ -949,6 +1005,11 @@ export function TaskDetailView({
                   </option>
                 ))}
               </select>
+              {task.canEditTask && !(task.canAssignTask ?? task.canArchiveTask) && (
+                <span className="field-hint">
+                  Reassignment is limited to roles with task assignment permission.
+                </span>
+              )}
             </label>
 
             <label className="field-group">

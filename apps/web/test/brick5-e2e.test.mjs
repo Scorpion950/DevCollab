@@ -301,10 +301,15 @@ test("Brick 5 E2E: unconfigured GitHub safety, repository RBAC, PR workspace, in
     assert.equal(badCb.status, 307);
     assert.match(badCb.headers.get("location") ?? "", /githubError=missing_state/);
 
-    // 5. Create Brick 4 Task + seed test GitHub installation, private repo, and PR #77 in Neon
+    // 5. Create Brick 4 Task assigned to developer memberId + seed test GitHub installation, private repo, and PR #77
     const taskRes = await bffJson(ownerJar, `/api/workspace/projects/${projAId}/tasks`, {
       method: "POST",
-      body: { title: "Verify Brick 5 PR integration", status: "TODO", priority: "HIGH" },
+      body: {
+        title: "Verify Brick 5 PR integration",
+        status: "TODO",
+        priority: "HIGH",
+        assigneeId: memberId,
+      },
     });
     assert.equal(taskRes.status, 201);
     const task1 = taskRes.json;
@@ -420,6 +425,20 @@ test("Brick 5 E2E: unconfigured GitHub safety, repository RBAC, PR workspace, in
     const prDetailHtml = await prDetailSsr.text();
     assert.match(prDetailHtml, /Implement secure PR diff viewer/);
     assert.match(prDetailHtml, /DevCollab Internal Reviews/);
+
+    // Unassigned org MEMBER cannot comment on PR until assigned a project contributor/reviewer role
+    const unassignedCommentAttempt = await bffJson(
+      memberJar,
+      `/api/workspace/projects/${projAId}/github/pull-requests/77/comments`,
+      { method: "POST", body: { body: "Attempt without project role." } },
+    );
+    assert.equal(unassignedCommentAttempt.status, 403);
+
+    const assignReviewerRole = await apiJson(ownerId, `/organizations/${orgAId}/projects/${projAId}/roles`, {
+      method: "PUT",
+      body: { userId: memberId, role: "DEVELOPER" },
+    });
+    assert.equal(assignReviewerRole.status, 200);
 
     // Member posts file/line review comment + records internal approval
     const cRes = await bffJson(
