@@ -11,10 +11,10 @@
     }
   },
   "scripts": {
-    "generate": "prisma generate",
+    "generate": "node scripts/build.mjs --generate-only --force",
     "validate": "prisma validate",
-    "build": "prisma generate && tsc",
-    "typecheck": "prisma generate && tsc --noEmit",
+    "build": "node scripts/build.mjs",
+    "typecheck": "node scripts/build.mjs --generate-only && tsc --noEmit",
     "lint": "eslint src prisma.config.ts",
     "migrate:dev": "prisma migrate dev",
     "migrate:deploy": "prisma migrate deploy",

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import net from "node:net";
 import path from "node:path";
 import process from "node:process";
@@ -63,7 +64,7 @@ export function resolveServiceTargets(rootDir = ROOT_DIR) {
   ];
 }
 
-export function isPortInUse(port, host = "127.0.0.1") {
+function canConnectPort(port, host) {
   return new Promise((resolve) => {
     const socket = net.createConnection({ port, host });
     let settled = false;
@@ -73,23 +74,41 @@ export function isPortInUse(port, host = "127.0.0.1") {
       socket.destroy();
       resolve(busy);
     };
-    socket.setTimeout(600);
+    socket.setTimeout(500);
     socket.once("connect", () => finish(true));
     socket.once("timeout", () => finish(false));
-    socket.once("error", (err) => {
-      // Fall back to a real bind attempt if host connect failed ambiguously
-      if (err && (err.code === "ECONNREFUSED" || err.code === "EHOSTUNREACH")) {
-        finish(false);
-        return;
-      }
-      const probe = net.createServer();
-      probe.once("error", () => finish(true));
-      probe.once("listening", () => {
-        probe.close(() => finish(false));
-      });
-      probe.listen(port, host);
-    });
+    socket.once("error", () => finish(false));
   });
+}
+
+function canBindPort(port, host) {
+  return new Promise((resolve) => {
+    const probe = net.createServer();
+    probe.once("error", (err) => {
+      resolve(err?.code !== "EADDRINUSE" && err?.code !== "EACCES" ? false : true);
+    });
+    probe.once("listening", () => {
+      probe.close(() => resolve(false));
+    });
+    probe.listen(port, host);
+  });
+}
+
+export async function isPortInUse(port, host = "127.0.0.1") {
+  if (await canConnectPort(port, host)) return true;
+  if (host === "127.0.0.1" && (await canConnectPort(port, "::1"))) return true;
+  return canBindPort(port, host);
+}
+
+function runNodeScriptSync(cwd, args, label) {
+  const res = spawnSync(process.execPath, args, {
+    cwd,
+    env: process.env,
+    stdio: "inherit",
+  });
+  if (res.status !== 0) {
+    throw new Error(`${label} exited with code ${res.status ?? 1}`);
+  }
 }
 
 function runPnpmStep(args) {
@@ -133,63 +152,62 @@ function attachPrefixedOutput(stream, label, writeFn) {
   });
 }
 
-function terminateChildTree(child) {
-  return new Promise((resolve) => {
-    if (!child || child.exitCode !== null || !child.pid) {
-      resolve();
-      return;
-    }
+export function terminateChildTreeSync(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null || !child.pid) {
+    return;
+  }
 
-    if (IS_WIN) {
-      const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+  if (IS_WIN) {
+    try {
+      execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
         stdio: "ignore",
         windowsHide: true,
       });
-      killer.once("exit", () => resolve());
-      killer.once("error", () => {
-        try {
-          child.kill("SIGTERM");
-        } catch {
-          // ignore
-        }
-        resolve();
-      });
-      return;
-    }
-
-    let finished = false;
-    const done = () => {
-      if (!finished) {
-        finished = true;
-        resolve();
-      }
-    };
-    child.once("exit", done);
-    try {
-      process.kill(-child.pid, "SIGTERM");
     } catch {
       try {
-        child.kill("SIGTERM");
+        child.kill("SIGKILL");
       } catch {
-        done();
-        return;
+        // already exited
       }
     }
-    setTimeout(() => {
-      if (!finished) {
-        try {
-          process.kill(-child.pid, "SIGKILL");
-        } catch {
-          try {
-            child.kill("SIGKILL");
-          } catch {
-            // ignore
-          }
-        }
-        done();
-      }
-    }, 3000).unref();
-  });
+    return;
+  }
+
+  try {
+    process.kill(-child.pid, "SIGTERM");
+  } catch {
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      return;
+    }
+  }
+}
+
+function resolveServiceLaunchSpec(name) {
+  if (name === "web") {
+    const webDir = path.join(ROOT_DIR, "apps", "web");
+    const webReq = createRequire(path.join(webDir, "package.json"));
+    const nextBin = webReq.resolve("next/dist/bin/next");
+    return {
+      cwd: webDir,
+      args: [nextBin, "dev"],
+    };
+  }
+  if (name === "api") {
+    const apiDir = path.join(ROOT_DIR, "apps", "api");
+    const apiReq = createRequire(path.join(apiDir, "package.json"));
+    const nestBin = apiReq.resolve("@nestjs/cli/bin/nest.js");
+    return {
+      cwd: apiDir,
+      args: [nestBin, "start", "--watch"],
+    };
+  }
+  const workerDir = path.join(ROOT_DIR, "apps", "worker");
+  return {
+    cwd: workerDir,
+    args: ["--env-file-if-exists=../api/.env", "--env-file-if-exists=.env", "dist/main.js"],
+  };
 }
 
 async function main() {
@@ -207,46 +225,65 @@ async function main() {
       console.error(`  - ${c.name} (${c.host}:${c.port})`);
     }
     console.error(
-      "[dev] Stop the existing DevCollab / port-holding process cleanly (avoid duplicate workers) and re-run `pnpm dev`.",
+      "[dev] Stop any lingering Node dev processes holding those ports (e.g. avoid running duplicate `pnpm dev:worker`) and re-run `pnpm dev`.",
     );
     process.exit(1);
   }
 
   if (!skipBuild) {
-    console.log("[dev] Building shared workspace packages once (@devcollab/database, @devcollab/ai-core)...");
-    await runPnpmStep(["--filter", "@devcollab/database", "build"]);
+    console.log("[dev] Ensuring shared workspace packages are built (@devcollab/database, @devcollab/ai-core)...");
+    runNodeScriptSync(
+      path.join(ROOT_DIR, "packages", "database"),
+      ["scripts/build.mjs"],
+      "@devcollab/database build",
+    );
     await runPnpmStep(["--filter", "@devcollab/ai-core", "build"]);
+
+    // Prepare Monaco static assets & worker TypeScript build cleanly before spawning watchers.
+    runNodeScriptSync(
+      path.join(ROOT_DIR, "apps", "web"),
+      ["scripts/sync-monaco.mjs"],
+      "@devcollab/web sync-monaco",
+    );
+    const workerDir = path.join(ROOT_DIR, "apps", "worker");
+    const workerTscBin = createRequire(path.join(workerDir, "package.json")).resolve("typescript/bin/tsc");
+    runNodeScriptSync(workerDir, [workerTscBin], "@devcollab/worker tsc");
   }
 
   const children = new Map();
   let shuttingDown = false;
-  let exitCode = 0;
 
-  async function shutdownAll(reason, code = 0) {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    exitCode = code;
-    console.log(`\n[dev] Stopping DevCollab dev services (${reason})...`);
-    await Promise.all([...children.values()].map((c) => terminateChildTree(c)));
-    process.exit(exitCode);
+  function cleanupSync() {
+    for (const child of children.values()) {
+      terminateChildTreeSync(child);
+    }
   }
 
-  process.once("SIGINT", () => void shutdownAll("SIGINT", 0));
-  process.once("SIGTERM", () => void shutdownAll("SIGTERM", 0));
+  function shutdownAll(reason, code = 0) {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`\n[dev] Stopping DevCollab dev services (${reason})...`);
+    cleanupSync();
+    process.exit(code);
+  }
+
+  process.on("exit", cleanupSync);
+  process.once("SIGINT", () => shutdownAll("SIGINT", 0));
+  process.once("SIGTERM", () => shutdownAll("SIGTERM", 0));
+  process.once("SIGHUP", () => shutdownAll("SIGHUP", 0));
+  if (IS_WIN) {
+    process.once("SIGBREAK", () => shutdownAll("SIGBREAK", 0));
+  }
 
   for (const svc of targets) {
+    const spec = resolveServiceLaunchSpec(svc.name);
     console.log(`[dev] Launching ${svc.name} (expected on ${svc.host}:${svc.port})...`);
-    const child = IS_WIN
-      ? spawn("cmd.exe", ["/d", "/s", "/c", "pnpm", "--filter", svc.filter, svc.script], {
-          cwd: ROOT_DIR,
-          stdio: ["ignore", "pipe", "pipe"],
-          windowsHide: true,
-        })
-      : spawn("pnpm", ["--filter", svc.filter, svc.script], {
-          cwd: ROOT_DIR,
-          stdio: ["ignore", "pipe", "pipe"],
-          detached: true,
-        });
+    const child = spawn(process.execPath, spec.args, {
+      cwd: spec.cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+      detached: !IS_WIN,
+    });
 
     children.set(svc.name, child);
     attachPrefixedOutput(child.stdout, svc.name, (line) => process.stdout.write(line));
@@ -256,7 +293,7 @@ async function main() {
       children.delete(svc.name);
       if (!shuttingDown) {
         const detail = signal ? `signal ${signal}` : `code ${code ?? 0}`;
-        void shutdownAll(`${svc.name} exited unexpectedly (${detail})`, code && code !== 0 ? code : 1);
+        shutdownAll(`${svc.name} exited unexpectedly (${detail})`, code && code !== 0 ? code : 1);
       }
     });
   }

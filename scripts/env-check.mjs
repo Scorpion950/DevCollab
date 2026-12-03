@@ -343,7 +343,11 @@ for (const key of ["AI_PROVIDER", "AI_MODEL", "AI_API_KEY"]) {
   }
 }
 let aiStatus = "not configured (optional manual external setup)";
+const SUPPORTED_AI_PROVIDERS = new Set(["openai", "anthropic", "openai-compatible", "openai_compatible", "nvidia", "nvidia-nim"]);
 if (aiProv || aiModel || aiKey) {
+  if (aiProv && !SUPPORTED_AI_PROVIDERS.has(aiProv.trim().toLowerCase())) {
+    errors.push(`AI_PROVIDER="${aiProv}" is unsupported. Use openai, anthropic, openai-compatible, or nvidia.`);
+  }
   if (aiProv && aiModel && aiKey) {
     aiStatus = `configured (${aiProv})`;
   } else {

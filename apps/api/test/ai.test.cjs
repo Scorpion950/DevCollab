@@ -690,3 +690,24 @@ test("AiController metadata & ProjectAccessGuard enforce ai vs view routes", asy
   };
   await assert.rejects(() => guard.canActivate(mockCtx), /restricted/);
 });
+
+test("Environment validates NVIDIA OpenAI-compatible AI_PROVIDER normalization without breaking strict rejection of invalid providers", () => {
+  const { validateEnvironment } = require("../dist/config/environment");
+  const nvidiaCfg = validateEnvironment({
+    AI_PROVIDER: "Nvidia",
+    AI_MODEL: "nvidia/nemotron-3.5-lightning-30b-a3b",
+    AI_API_KEY: "test-placeholder-key",
+  });
+  assert.equal(nvidiaCfg.ai.provider, "openai-compatible");
+  assert.equal(nvidiaCfg.ai.apiBaseUrl, "https://integrate.api.nvidia.com/v1");
+
+  assert.throws(
+    () =>
+      validateEnvironment({
+        AI_PROVIDER: "unsupported-provider-xyz",
+        AI_MODEL: "model-x",
+        AI_API_KEY: "test-placeholder-key",
+      }),
+    /AI_PROVIDER must be openai, anthropic, openai-compatible, or nvidia/,
+  );
+});

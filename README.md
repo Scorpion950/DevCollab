@@ -110,7 +110,7 @@ pnpm start:worker
 
 - **OAuth Login (optional):** Configure `AUTH_GOOGLE_*` and/or `AUTH_GITHUB_*` in `apps/web/.env.local` with callback URLs `http://localhost:3000/api/auth/callback/{google|github}` (or your production domain).
 - **GitHub App Integration (optional):** Create a GitHub App with **Read-only** permissions for **Contents**, **Metadata**, and **Pull requests**. Set **Setup URL** to `https://<web-origin>/api/workspace/integrations/github/callback` and subscribe to **Pull request**, **Pull request review**, **Installation**, and **Installation repositories** pointing to `/api/webhooks/github`. Put `GITHUB_APP_ID`, `GITHUB_APP_SLUG` (bare slug such as `devcollab-scorpion950`, validated during startup config loading), `GITHUB_APP_PRIVATE_KEY` (`\n`-escaped PEM supported), and `GITHUB_WEBHOOK_SECRET` into `apps/api/.env` (plus App ID & Private Key in `apps/worker/.env`).
-- **AI Provider (optional):** Set `AI_PROVIDER` (`openai`, `anthropic`, or `openai-compatible`), `AI_MODEL`, and `AI_API_KEY` (plus optional `AI_API_BASE_URL` / `AI_PRICE_*`) in both `apps/api/.env` and `apps/worker/.env`.
+- **AI Provider (optional):** Set `AI_PROVIDER` (`openai`, `anthropic`, `openai-compatible`, or `nvidia` for NVIDIA NIM OpenAI-compatible endpoints), `AI_MODEL`, and `AI_API_KEY` (plus optional `AI_API_BASE_URL` / `AI_PRICE_*`) in both `apps/api/.env` and `apps/worker/.env`.
 
 ---
 

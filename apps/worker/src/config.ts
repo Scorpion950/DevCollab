@@ -57,10 +57,16 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv = process.env): WorkerCo
   const provider =
     providerRaw === "openai" || providerRaw === "anthropic" || providerRaw === "openai-compatible"
       ? providerRaw
-      : undefined;
+      : providerRaw === "openai_compatible" || providerRaw === "nvidia" || providerRaw === "nvidia-nim"
+        ? "openai-compatible"
+        : undefined;
   const model = env.AI_MODEL?.trim() || undefined;
   const apiKey = env.AI_API_KEY?.trim() || undefined;
-  const apiBaseUrl = env.AI_API_BASE_URL?.trim().replace(/\/$/, "") || undefined;
+  const apiBaseUrl =
+    env.AI_API_BASE_URL?.trim().replace(/\/$/, "") ||
+    (providerRaw === "nvidia" || providerRaw === "nvidia-nim"
+      ? "https://integrate.api.nvidia.com/v1"
+      : undefined);
   const timeoutMs = Number(env.AI_TIMEOUT_MS ?? 45_000);
   const priceInputPer1m = Number(env.AI_PRICE_INPUT_PER_1M ?? 0);
   const priceOutputPer1m = Number(env.AI_PRICE_OUTPUT_PER_1M ?? 0);

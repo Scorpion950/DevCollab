@@ -205,15 +205,20 @@ export function validateEnvironment(env: Record<string, unknown>): AppConfigurat
       ? env.AI_PROVIDER.trim().toLowerCase()
       : undefined;
   let aiProvider: ConfiguredAiProvider | undefined;
+  let inferredAiBaseUrl: string | undefined;
   if (rawAiProvider !== undefined) {
-    if (
-      rawAiProvider !== "openai" &&
-      rawAiProvider !== "anthropic" &&
-      rawAiProvider !== "openai-compatible"
-    ) {
-      throw new Error("AI_PROVIDER must be openai, anthropic, or openai-compatible.");
+    if (rawAiProvider === "openai" || rawAiProvider === "anthropic" || rawAiProvider === "openai-compatible") {
+      aiProvider = rawAiProvider;
+    } else if (rawAiProvider === "openai_compatible") {
+      aiProvider = "openai-compatible";
+    } else if (rawAiProvider === "nvidia" || rawAiProvider === "nvidia-nim") {
+      aiProvider = "openai-compatible";
+      inferredAiBaseUrl = "https://integrate.api.nvidia.com/v1";
+    } else {
+      throw new Error(
+        "AI_PROVIDER must be openai, anthropic, openai-compatible, or nvidia.",
+      );
     }
-    aiProvider = rawAiProvider;
   }
 
   const aiModel =
@@ -221,7 +226,7 @@ export function validateEnvironment(env: Record<string, unknown>): AppConfigurat
   const aiApiKey =
     typeof env.AI_API_KEY === "string" && env.AI_API_KEY.trim() ? env.AI_API_KEY.trim() : undefined;
 
-  let aiApiBaseUrl: string | undefined;
+  let aiApiBaseUrl: string | undefined = inferredAiBaseUrl;
   if (typeof env.AI_API_BASE_URL === "string" && env.AI_API_BASE_URL.trim()) {
     let parsed: URL;
     try {
