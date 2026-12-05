@@ -6,7 +6,10 @@ import { Check, Copy } from "lucide-react";
 function sanitizeHref(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith("/")) return trimmed;
+  if (trimmed.startsWith("/")) {
+    const base = "https://devcollab.invalid";
+    return URL.parse(trimmed, base)?.origin === base ? trimmed : null;
+  }
   try {
     const u = new URL(trimmed);
     if (u.protocol === "http:" || u.protocol === "https:") {
@@ -152,7 +155,13 @@ export function MarkdownRenderer({
   content: string;
   onOpenFileRef?: (path: string, line: number | null) => void;
 }) {
-  const normalized = content.replace(/\r\n/g, "\n");
+  let normalized = content.replace(/\r\n/g, "\n");
+  if (!normalized.includes("\n") && normalized.includes("\\n")) {
+    // Normalize escaped prose while preserving backslashes inside inline code.
+    normalized = normalized.split(/(`[^`]*`)/).map((part, index) =>
+      index % 2 ? part : part.replace(/\\r\\n|\\n/g, "\n"),
+    ).join("");
+  }
   const lines = normalized.split("\n");
   const blocks: ReactNode[] = [];
   let i = 0;
@@ -162,11 +171,13 @@ export function MarkdownRenderer({
     const line = lines[i] ?? "";
 
     // Fenced code block
-    if (line.trimStart().startsWith("```")) {
-      const lang = line.trimStart().slice(3).trim().split(/\s+/)[0] ?? "";
+    const fence = /^\s*(`{3,}|~{3,})\s*([\w+-]*)\s*$/.exec(line);
+    if (fence) {
+      const lang = fence[2] ?? "";
+      const closer = new RegExp(`^\\s*${fence[1]![0]}{${fence[1]!.length},}\\s*$`);
       const codeLines: string[] = [];
       i += 1;
-      while (i < lines.length && !lines[i]!.trimStart().startsWith("```")) {
+      while (i < lines.length && !closer.test(lines[i]!)) {
         codeLines.push(lines[i]!);
         i += 1;
       }
@@ -294,7 +305,7 @@ export function MarkdownRenderer({
     while (
       i < lines.length &&
       lines[i]!.trim() &&
-      !lines[i]!.trimStart().startsWith("```") &&
+      !/^\s*(`{3,}|~{3,})\s*([\w+-]*)\s*$/.test(lines[i]!) &&
       !/^(#{1,4})\s+/.test(lines[i]!.trim()) &&
       !/^\s*[-*]\s+/.test(lines[i]!) &&
       !/^\s*\d+\.\s+/.test(lines[i]!) &&

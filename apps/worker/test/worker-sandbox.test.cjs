@@ -381,7 +381,10 @@ test("Worker processor claims queued run atomically, runs planning -> approved e
           return false;
         });
       },
-      findUnique: async ({ where }) => runs.get(where.id) ?? null,
+      findUnique: async ({ where }) => {
+        const run = runs.get(where.id);
+        return run && Object.entries(where).every(([key, value]) => run[key] === value) ? run : null;
+      },
       updateMany: async ({ where, data }) => {
         const r = runs.get(where.id);
         if (!r || (where.status && r.status !== where.status) || (where.cancelRequestedAt === null && r.cancelRequestedAt !== null)) {

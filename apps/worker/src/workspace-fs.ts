@@ -265,6 +265,11 @@ export class WorkspaceFilesystemService {
     await rm(baseDir, { recursive: true, force: true });
   }
 
+  async deleteWorkspaceSnapshots(workspaceId: string): Promise<void> {
+    const safeId = this.validatePathKey(workspaceId);
+    await rm(path.resolve(this.snapshotDir, safeId), { recursive: true, force: true });
+  }
+
   async listTree(pathKey: string): Promise<WorkspaceTreeEntryDto[]> {
     const repoDir = await this.requireExistingRepoDir(pathKey);
     let visited = 0;

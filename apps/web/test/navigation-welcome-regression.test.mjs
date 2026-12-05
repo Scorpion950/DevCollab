@@ -857,6 +857,80 @@ test("Real browser navigation, zero blank welcome, click/reload recovery, and 30
     );
     assert.ok(stayResponses.every((r) => r.status < 500), "5xx response recorded during stay");
 
+    const projectPath = await cdp.evalJson(`document.querySelector('nav[aria-label="Managed project dashboards"] a')?.getAttribute('href')?.slice(0, -7)`);
+    assert.ok(projectPath, "Expected a project created by this browser test");
+    const setViewport = (width) => cdp.send("Emulation.setDeviceMetricsOverride", {
+      width, height: 850, deviceScaleFactor: 1, mobile: false,
+    });
+    const measureOverflow = () => cdp.evalJson(`({
+      page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      sidebar: document.querySelector('.app-sidebar').scrollWidth - document.querySelector('.app-sidebar').clientWidth
+    })`);
+    await setViewport(1000);
+    await cdp.clickHydrated('button[aria-label="Collapse sidebar"]');
+    await cdp.waitFor(() => cdp.evalJson("document.querySelector('.app-shell').dataset.sidebarCollapsed === 'true'"),
+      5_000, 100, "collapsed desktop sidebar");
+    assert.deepEqual(await measureOverflow(), { page: 0, sidebar: 0 });
+    await cdp.clickHydrated('button[aria-label="Expand sidebar"]');
+    await cdp.clickHydrated('.sidebar-link[href="/app/profile"]');
+    await cdp.waitFor(() => cdp.evalJson("location.pathname === '/app/profile' && document.body.innerText.includes('Connected accounts')"),
+      10_000, 100, "Profile sections");
+
+    await setViewport(375);
+    assert.deepEqual(await measureOverflow(), { page: 0, sidebar: 0 });
+    await cdp.clickHydrated('.mobile-drawer-btn');
+    await cdp.waitFor(() => cdp.evalJson("document.activeElement?.getAttribute('aria-label') === 'Close navigation'"),
+      5_000, 100, "mobile drawer moves focus");
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await cdp.waitFor(() => cdp.evalJson("document.activeElement?.classList.contains('mobile-drawer-btn')"),
+      5_000, 100, "Escape closes mobile drawer and restores focus");
+    await cdp.clickHydrated('.theme-pill-btn');
+    await cdp.waitFor(() => cdp.evalJson("Boolean(document.querySelector('[data-workspace-theme=light]'))"),
+      5_000, 100, "warm-light theme");
+    assert.deepEqual(await measureOverflow(), { page: 0, sidebar: 0 });
+    await cdp.clickHydrated('.theme-pill-btn');
+    await cdp.waitFor(() => cdp.evalJson("Boolean(document.querySelector('[data-workspace-theme=dark]'))"),
+      5_000, 100, "dark theme");
+
+    await cdp.send("Page.navigate", { url: `${web}${projectPath}/repository` });
+    await cdp.waitFor(() => cdp.evalJson("location.pathname.endsWith('/repository') && document.body.innerText.includes('GitHub App configuration required')"),
+      10_000, 100, "repository setup status");
+    assert.deepEqual(await measureOverflow(), { page: 0, sidebar: 0 });
+    const setupRequests = await cdp.send("Runtime.evaluate", { expression: `Promise.all([true, false].map(async (install) => {
+      const response = await fetch('/api/workspace' + ${JSON.stringify(projectPath.replace("/app", ""))} + '/github/install/start', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ install })
+      });
+      return { status: response.status, message: (await response.json()).message };
+    }))`, awaitPromise: true, returnByValue: true });
+    for (const request of setupRequests.result.value) {
+      assert.equal(request.status, 503);
+      assert.match(request.message, /GITHUB_APP_ID/);
+    }
+
+    await setViewport(1000);
+    await cdp.send("Page.navigate", { url: `${web}${projectPath}/manage` });
+    const matchButton = (label, scope = "main") =>
+      `[...document.querySelectorAll(${JSON.stringify(`${scope} button`)})].find(button => button.textContent.trim() === ${JSON.stringify(label)})`;
+    async function clickProjectAction(label, scope) {
+      const button = matchButton(label, scope);
+      await cdp.waitFor(() => cdp.evalJson(`Boolean((${button}) && Object.keys(${button}).some(key => key.startsWith('__reactProps')))`),
+        10_000, 100, label);
+      await cdp.evalVoid(`(${button}).click()`);
+    }
+    await clickProjectAction("Archive project");
+    await clickProjectAction("Archive project", '[role="dialog"]');
+    await clickProjectAction("Delete project");
+    const permanentDelete = matchButton("Permanently delete project", '[role="dialog"]');
+    assert.equal(await cdp.evalJson(`(${permanentDelete}).disabled`), true);
+    await cdp.typeHydrated('[role="dialog"] input[type="text"]', "Core Platform");
+    assert.equal(await cdp.evalJson(`(${permanentDelete}).disabled`), false);
+    await clickProjectAction("Cancel", '[role="dialog"]');
+    await clickProjectAction("Restore project");
+    await clickProjectAction("Restore project", '[role="dialog"]');
+    await cdp.waitFor(() => cdp.evalJson(`Boolean(${matchButton("Archive project")})`),
+      10_000, 100, "restored project");
+
     console.log("Regression metrics (ms):", JSON.stringify(metrics));
   } catch (err) {
     try {

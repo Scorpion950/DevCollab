@@ -103,7 +103,7 @@ export function DeveloperWorkspace({
             {activeProjects.map((project) => (
               <article key={project.id} className="project-card">
                 <div className="project-card-top">
-                  <span className="project-key">{project.key}</span>
+                  <span className="project-key">Project key: {project.key}</span>
                   <div className="inline-actions" style={{ gap: ".35rem" }}>
                     {project.currentUserRoleLabel ? (
                       <span

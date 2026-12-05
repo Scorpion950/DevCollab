@@ -38,8 +38,8 @@ export interface ClaimedAgentRun {
   taskId: string;
   projectRepositoryId: string | null;
   triggeredById?: string | null;
-  attemptCount?: number;
-  status: string;
+  attemptCount: number;
+  status: "PLANNING" | "RUNNING";
   requestedPhase: string;
   repoFullName: string;
   baseBranch: string;
@@ -93,7 +93,8 @@ export class AgentWorkerProcessor {
     const candidates = await this.deps.prisma.agentRun.findMany({
       where: {
         cancelRequestedAt: null,
-        attemptCount: { lt: 5 },
+        organization: { lifecycleStatus: "ACTIVE" },
+        project: { status: "ACTIVE" },
         OR: [
           { status: "QUEUED", workerId: null },
           { status: "RUNNING", workerId: null },
@@ -105,16 +106,33 @@ export class AgentWorkerProcessor {
     });
 
     for (const candidate of candidates) {
-      const claimStatus = candidate.status === "QUEUED" ? "PLANNING" : candidate.status;
+      const currentClaim = {
+        id: candidate.id,
+        status: candidate.status,
+        workerId: candidate.workerId,
+        leaseExpiresAt: candidate.leaseExpiresAt,
+        attemptCount: candidate.attemptCount,
+        cancelRequestedAt: null,
+        organization: { lifecycleStatus: "ACTIVE" as const },
+        project: { status: "ACTIVE" as const },
+      };
+      const attemptCount = candidate.attemptCount + 1;
+      if (candidate.workerId && candidate.attemptCount >= 5) {
+        await this.deps.prisma.agentRun.updateMany({
+          where: currentClaim,
+          data: {
+            status: "FAILED", workerId: null, leaseExpiresAt: null, completedAt: now,
+            errorCode: "WORKER_LEASE_EXPIRED",
+            errorMessage: "The worker stopped responding before it could finish this stage. Retry after the worker is online.",
+          },
+        });
+        continue;
+      }
+      const claimStatus = candidate.status === "RUNNING" ? "RUNNING" : "PLANNING";
       const leaseExpiresAt = new Date(Date.now() + this.deps.config.leaseDurationMs);
 
       const claimed = await this.deps.prisma.agentRun.updateMany({
-        where: {
-          id: candidate.id,
-          status: candidate.status,
-          workerId: candidate.workerId,
-          cancelRequestedAt: null,
-        },
+        where: currentClaim,
         data: {
           status: claimStatus,
           workerId: this.deps.config.workerId,
@@ -137,7 +155,7 @@ export class AgentWorkerProcessor {
             "triggeredById" in candidate
               ? ((candidate as { triggeredById?: string | null }).triggeredById ?? null)
               : null,
-          attemptCount: (typeof candidate.attemptCount === "number" ? candidate.attemptCount : 0) + 1,
+          attemptCount,
           status: claimStatus,
           requestedPhase: candidate.requestedPhase,
           repoFullName: candidate.repoFullName,
@@ -151,23 +169,27 @@ export class AgentWorkerProcessor {
     return null;
   }
 
-  private async ensureNotCancelled(runId: string): Promise<void> {
-    const run = await this.deps.prisma.agentRun.findUnique({
-      where: { id: runId },
-      select: { status: true, cancelRequestedAt: true },
-    });
-    if (!run || run.status === "CANCELLED" || run.cancelRequestedAt !== null) {
-      throw new RunCancelledError();
-    }
+  private claimedScope(claimed: ClaimedAgentRun) {
+    return {
+      id: claimed.id,
+      attemptCount: claimed.attemptCount,
+      status: claimed.status,
+      workerId: this.deps.config.workerId,
+      cancelRequestedAt: null,
+    };
   }
 
-  private async renewLease(runId: string): Promise<void> {
+  private async ensureNotCancelled(claimed: ClaimedAgentRun): Promise<void> {
+    const run = await this.deps.prisma.agentRun.findUnique({
+      where: this.claimedScope(claimed),
+      select: { id: true },
+    });
+    if (!run) throw new RunCancelledError();
+  }
+
+  private async renewLease(claimed: ClaimedAgentRun): Promise<void> {
     await this.deps.prisma.agentRun.updateMany({
-      where: {
-        id: runId,
-        workerId: this.deps.config.workerId,
-        cancelRequestedAt: null,
-      },
+      where: this.claimedScope(claimed),
       data: {
         leaseExpiresAt: new Date(Date.now() + this.deps.config.leaseDurationMs),
       },
@@ -184,7 +206,7 @@ export class AgentWorkerProcessor {
   async processClaimedRun(claimed: ClaimedAgentRun): Promise<void> {
     const renewIntervalMs = Math.max(10_000, Math.floor(this.deps.config.leaseDurationMs / 3));
     const timer = setInterval(() => {
-      void this.renewLease(claimed.id).catch(() => {});
+      void this.renewLease(claimed).catch(() => {});
     }, renewIntervalMs);
 
     const tempWorkDir = await mkdtemp(path.join(tmpdir(), `devcollab-run-${claimed.id.slice(-8)}-`));
@@ -208,18 +230,10 @@ export class AgentWorkerProcessor {
         (error instanceof Error ? error.name : "WORKER_ERROR");
 
       await this.deps.prisma.$transaction(async (tx) => {
-        const current = await tx.agentRun.findUnique({
-          where: { id: claimed.id },
-          select: { status: true, cancelRequestedAt: true },
-        });
-        if (!current || current.status === "CANCELLED" || current.cancelRequestedAt) {
-          return;
-        }
-        await tx.agentRun.update({
-          where: { id: claimed.id },
+        const failed = await tx.agentRun.updateMany({
+          where: this.claimedScope(claimed),
           data: {
             status: "FAILED",
-            currentStage: "FAILED",
             errorCode: String(code).slice(0, 64),
             errorMessage: message.slice(0, 2000),
             completedAt: new Date(),
@@ -227,13 +241,14 @@ export class AgentWorkerProcessor {
             leaseExpiresAt: null,
           },
         });
+        if (!failed.count) return;
         await tx.agentRunEvent.create({
           data: {
             runId: claimed.id,
             organizationId: claimed.organizationId,
             projectId: claimed.projectId,
             eventType: "RUN_FAILED",
-            statusFrom: current.status,
+            statusFrom: claimed.status,
             statusTo: "FAILED",
             message: message.slice(0, 500),
             metadata: { errorCode: code },
@@ -247,7 +262,7 @@ export class AgentWorkerProcessor {
   }
 
   private async runPlanningPhase(claimed: ClaimedAgentRun): Promise<void> {
-    await this.ensureNotCancelled(claimed.id);
+    await this.ensureNotCancelled(claimed);
     const github = this.createGitHubClient();
     const ai = this.createAiClient();
 
@@ -319,7 +334,7 @@ export class AgentWorkerProcessor {
     let totalBytes = 0;
 
     for (const relPath of selection.selectedPaths) {
-      await this.ensureNotCancelled(claimed.id);
+      await this.ensureNotCancelled(claimed);
       if (totalBytes >= this.deps.config.maxContextBytes) break;
 
       const fileRes = await github
@@ -338,7 +353,7 @@ export class AgentWorkerProcessor {
     }
 
     await this.deps.prisma.agentRun.updateMany({
-      where: { id: claimed.id, cancelRequestedAt: null },
+      where: this.claimedScope(claimed),
       data: { currentStage: "PLANNER_MODEL", baseCommitSha: baseSha },
     });
 
@@ -370,15 +385,13 @@ export class AgentWorkerProcessor {
 
     const nextVersion = (priorPlans[0]?.version ?? 0) + 1;
 
-    const attemptTag = `a${claimed.attemptCount ?? 1}`;
+    const attemptTag = `a${claimed.attemptCount}`;
     await this.deps.prisma.$transaction(async (tx) => {
       const current = await tx.agentRun.findUnique({
-        where: { id: claimed.id },
-        select: { status: true, cancelRequestedAt: true },
+        where: this.claimedScope(claimed),
+        select: { id: true },
       });
-      if (!current || current.status === "CANCELLED" || current.cancelRequestedAt) {
-        throw new RunCancelledError();
-      }
+      if (!current) throw new RunCancelledError();
 
       const createdPlan = await tx.agentPlan.create({
         data: {
@@ -405,7 +418,7 @@ export class AgentWorkerProcessor {
       await this.recordUsageInTx(tx, claimed, usage, `plan-v${nextVersion}-${attemptTag}`);
 
       await tx.agentRun.update({
-        where: { id: claimed.id },
+        where: this.claimedScope(claimed),
         data: {
           status: "AWAITING_APPROVAL",
           currentStage: "AWAITING_PLAN_APPROVAL",
@@ -431,7 +444,7 @@ export class AgentWorkerProcessor {
   }
 
   private async runExecutionPhase(claimed: ClaimedAgentRun, tempWorkDir: string): Promise<void> {
-    await this.ensureNotCancelled(claimed.id);
+    await this.ensureNotCancelled(claimed);
     const github = this.createGitHubClient();
     const ai = this.createAiClient();
 
@@ -490,7 +503,7 @@ export class AgentWorkerProcessor {
       claimed.baseCommitSha,
     );
     await extractSafeTarGz(tarballBuf, tempWorkDir);
-    await this.ensureNotCancelled(claimed.id);
+    await this.ensureNotCancelled(claimed);
 
     const contextSummary = (approvedPlan.contextSummary ?? {}) as {
       selectedFiles?: Array<{ path: string }>;
@@ -521,7 +534,7 @@ export class AgentWorkerProcessor {
     }
 
     await this.deps.prisma.agentRun.updateMany({
-      where: { id: claimed.id, cancelRequestedAt: null },
+      where: this.claimedScope(claimed),
       data: { currentStage: "IMPLEMENTER_MODEL" },
     });
 
@@ -532,15 +545,14 @@ export class AgentWorkerProcessor {
       ? (approvedPlan.steps as unknown as AgentPlanStepDto[])
       : [];
     const nextVersion = (priorProposals[0]?.version ?? 0) + 1;
-    const attemptTag = `a${claimed.attemptCount ?? 1}`;
+    const attemptTag = `a${claimed.attemptCount}`;
 
     let implementation!: Awaited<ReturnType<AiProviderClient["generateImplementation"]>>["implementation"];
-    const recordedImplUsages: Array<{ callKey: string; usage: AiStageUsage }> = [];
     let validated!: ValidatedPatchResult;
     let repairContext: { errorMessage: string; previousRawOutput?: string | null } | null = null;
 
     for (let tryNum = 1; tryNum <= 2; tryNum += 1) {
-      await this.ensureNotCancelled(claimed.id);
+      await this.ensureNotCancelled(claimed);
       let implRes: Awaited<ReturnType<AiProviderClient["generateImplementation"]>>;
       try {
         implRes = await ai.generateImplementation({
@@ -584,8 +596,8 @@ export class AgentWorkerProcessor {
 
       implementation = implRes.implementation;
       const callKey = `impl-v${nextVersion}-${attemptTag}-t${tryNum}`;
-      recordedImplUsages.push({ callKey, usage: implRes.usage });
-      await this.ensureNotCancelled(claimed.id);
+      await this.recordUsageInTx(this.deps.prisma, claimed, implRes.usage, callKey);
+      await this.ensureNotCancelled(claimed);
 
       try {
         if (implementation.operations && implementation.operations.length > 0) {
@@ -615,21 +627,16 @@ export class AgentWorkerProcessor {
           continue;
         }
 
-        await this.deps.prisma.$transaction(async (tx) => {
-          for (const rec of recordedImplUsages) {
-            await this.recordUsageInTx(tx, claimed, rec.usage, rec.callKey);
-          }
-          await tx.agentRunEvent.create({
-            data: {
-              runId: claimed.id,
-              organizationId: claimed.organizationId,
-              projectId: claimed.projectId,
-              eventType: "PATCH_REJECTED",
-              statusFrom: "RUNNING",
-              statusTo: "FAILED",
-              message: patchErr instanceof Error ? patchErr.message : "Patch validation failed.",
-            },
-          });
+        await this.deps.prisma.agentRunEvent.create({
+          data: {
+            runId: claimed.id,
+            organizationId: claimed.organizationId,
+            projectId: claimed.projectId,
+            eventType: "PATCH_REJECTED",
+            statusFrom: "RUNNING",
+            statusTo: "RUNNING",
+            message: patchErr instanceof Error ? patchErr.message : "Patch validation failed.",
+          },
         });
         throw patchErr;
       }
@@ -648,7 +655,7 @@ export class AgentWorkerProcessor {
     });
 
     await this.deps.prisma.agentRun.updateMany({
-      where: { id: claimed.id, cancelRequestedAt: null },
+      where: this.claimedScope(claimed),
       data: { currentStage: "SANDBOX_CHECKS" },
     });
 
@@ -657,29 +664,31 @@ export class AgentWorkerProcessor {
     );
     const testResult = await this.sandboxRunner.runChecks(tempWorkDir, combinedSuggestedChecks);
 
-    await this.ensureNotCancelled(claimed.id);
+    await this.ensureNotCancelled(claimed);
 
     await this.deps.prisma.agentRun.updateMany({
-      where: { id: claimed.id, cancelRequestedAt: null },
+      where: this.claimedScope(claimed),
       data: { currentStage: "REVIEWER_MODEL" },
     });
 
-    const { review, usage: reviewUsage } = await ai.generateReview({
+    const automatedReview = await ai.generateReview({
       taskIdentifier: task.identifier,
       taskTitle: task.title,
       approvedPlanSummary: approvedPlan.summary,
       rawPatch: validated.rawPatch,
       testStatusSummary: `${testResult.status}: ${testResult.explanation}`,
+    }).catch((error: unknown) => {
+      if (!(error instanceof AiProviderError)) throw error;
+      return { errorCode: error.code };
     });
+    const review = "review" in automatedReview ? automatedReview.review : null;
 
     await this.deps.prisma.$transaction(async (tx) => {
       const current = await tx.agentRun.findUnique({
-        where: { id: claimed.id },
-        select: { status: true, cancelRequestedAt: true },
+        where: this.claimedScope(claimed),
+        select: { id: true },
       });
-      if (!current || current.status === "CANCELLED" || current.cancelRequestedAt) {
-        throw new RunCancelledError();
-      }
+      if (!current) throw new RunCancelledError();
 
       const createdProposal = await tx.agentProposal.create({
         data: {
@@ -688,8 +697,8 @@ export class AgentWorkerProcessor {
           version: nextVersion,
           status: "PENDING_REVIEW",
           summary: implementation.summary,
-          reviewSummary: review.reviewSummary,
-          reviewFindings: review.findings as unknown as object,
+          reviewSummary: review?.reviewSummary ?? "Automated review was unavailable. Review the validated diff and verification status before deciding.",
+          reviewFindings: (review?.findings ?? []) as unknown as object,
           changedFiles: validated.changedFiles as unknown as object,
           rawPatch: validated.rawPatch,
           filesChangedCount: validated.filesChangedCount,
@@ -716,10 +725,9 @@ export class AgentWorkerProcessor {
         },
       });
 
-      for (const rec of recordedImplUsages) {
-        await this.recordUsageInTx(tx, claimed, rec.usage, rec.callKey);
+      if ("usage" in automatedReview) {
+        await this.recordUsageInTx(tx, claimed, automatedReview.usage, `review-v${nextVersion}-${attemptTag}`);
       }
-      await this.recordUsageInTx(tx, claimed, reviewUsage, `review-v${nextVersion}-${attemptTag}`);
 
       await tx.agentRunEvent.create({
         data: {
@@ -733,20 +741,22 @@ export class AgentWorkerProcessor {
         },
       });
 
-      await tx.agentRunEvent.create({
-        data: {
-          runId: claimed.id,
-          organizationId: claimed.organizationId,
-          projectId: claimed.projectId,
-          eventType: "REVIEW_GENERATED",
-          statusFrom: "RUNNING",
-          statusTo: "RUNNING",
-          message: `Reviewer produced ${review.findings.length} finding(s).`,
-        },
-      });
+      if (review) {
+        await tx.agentRunEvent.create({
+          data: {
+            runId: claimed.id,
+            organizationId: claimed.organizationId,
+            projectId: claimed.projectId,
+            eventType: "REVIEW_GENERATED",
+            statusFrom: "RUNNING",
+            statusTo: "RUNNING",
+            message: `Reviewer produced ${review.findings.length} finding(s).`,
+          },
+        });
+      }
 
       await tx.agentRun.update({
-        where: { id: claimed.id },
+        where: this.claimedScope(claimed),
         data: {
           status: "AWAITING_REVIEW",
           currentStage: "AWAITING_HUMAN_REVIEW",
@@ -764,7 +774,8 @@ export class AgentWorkerProcessor {
           eventType: "PROPOSAL_CREATED",
           statusFrom: "RUNNING",
           statusTo: "AWAITING_REVIEW",
-          message: `Proposal v${nextVersion} ready for human diff review.`,
+          message: `Proposal v${nextVersion} ready for human diff review.${review ? "" : " Automated review was unavailable."}`,
+          ...("errorCode" in automatedReview ? { metadata: { reviewErrorCode: automatedReview.errorCode } } : {}),
         },
       });
 

@@ -17,19 +17,21 @@ The API needs the existing `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVA
 
 | API variable | Value |
 | --- | --- |
-| `GITHUB_APP_CLIENT_ID` | This GitHub App's client ID; independent of Auth.js sign-in configuration |
-| `GITHUB_APP_CLIENT_SECRET` | This GitHub App's client secret |
-| `GITHUB_APP_CALLBACK_URL` | Exact registered frontend callback URL |
+| `GITHUB_APP_CLIENT_ID` | Nonempty client ID copied from this GitHub App’s settings |
+| `GITHUB_APP_CLIENT_SECRET` | Nonempty client secret issued for the same GitHub App |
+| `GITHUB_APP_CALLBACK_URL` | Exact registered frontend URL ending in `/api/workspace/integrations/github/callback`, with no query, fragment, or credentials |
 | `GITHUB_TOKEN_ENCRYPTION_KEY` | 32 random bytes represented as 64 hex characters |
 
 Generate the encryption key using a secure random generator. Store it in the hosting service's secret manager, use the same value across API replicas, and back it up separately from the database. Rotating it invalidates existing user grants and requires users to authorize again; project installation-based synchronization remains independent. Never use a `NEXT_PUBLIC_` variable for credentials. Never put a private key or installation token in a project row, browser storage or workspace Git configuration.
+
+For local development, `pnpm.cmd dev` runs Nest from `apps/api` and loads `apps/api/.env`. The local frontend callback is typically `http://localhost:3000/api/workspace/integrations/github/callback`. Set the exact URL on the App and API. Run `pnpm.cmd env:check` to identify missing or invalid settings, then restart the development stack to reload the API configuration. A 503 on either GitHub setup action identifies which API settings need attention.
 
 The frontend uses its existing `AUTH_URL`, `API_BASE_URL` and service assertion configuration. The separately hosted Worker uses its existing App ID/private key and internal service secret. Configure API CORS and public Worker WebSocket origins for the frontend. Local callback URLs may use loopback HTTP; production requires HTTPS. Use a separate development App/database for local and preview environments. No customer needs a separate App or environment edits.
 
 ## Website workflow
 
 1. Choose the active organization. Enter project details and save the project before leaving for GitHub. The saved project remains usable if setup is cancelled; retries reuse a creation request ID.
-2. Choose an authorized installation and repository, search authorized repositories across pages, load additional results as needed, and choose an existing branch. If necessary, authorize a GitHub account or install/configure the App first. Google and password sign-in users use exactly the same connection flow.
+2. Use **Authorize GitHub account** to select the GitHub account that can access the repositories. Use **Install or configure App** when an installation needs repository access. Choose a verified installation, repository, and existing base branch. Google, GitHub, and password sign-in users use the same project connection flow.
 3. Review the saved project, repository and branch, confirm the connection, optionally assign team roles, and open the project. The GitHub callback returns to the same saved setup. The user may instead continue without a repository or connect later from Project → Repository.
 
 Only current project managers and organization owners/admins, or roles explicitly granted the existing management capability, can manage connections. All callback and connection requests recheck that permission. A callback installation ID is never proof of access: the API verifies the expected App and intersects user access with installation repository access. Legacy organization-installation links alone cannot list private repositories.

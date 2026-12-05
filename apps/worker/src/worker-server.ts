@@ -66,6 +66,7 @@ async function readJsonBody(req: IncomingMessage, maxBytes = 42 * 1024 * 1024): 
 }
 
 export interface WorkerRuntimeServer {
+  purgeDeletedWorkspace(job: { workspaceId: string; pathKey: string; collabSessionIds: string[] }): Promise<void>;
   server: Server;
   fsService: WorkspaceFilesystemService;
   terminalGateway: WorkspaceTerminalGateway;
@@ -113,7 +114,7 @@ export function createWorkerHttpServer(deps: {
     deps.prisma ? async (workspaceId, userId) => Boolean(await deps.prisma!.devWorkspace.findFirst({
       where: { id: workspaceId, ownerId: userId, deletedAt: null, status: { in: ["READY", "ACTIVE"] },
         projectRepository: { status: "CONNECTED", installation: { status: "ACTIVE" } },
-        project: { status: "ACTIVE", organization: { memberships: { some: { userId, status: "ACTIVE" } } } },
+        project: { status: "ACTIVE", organization: { lifecycleStatus: "ACTIVE", memberships: { some: { userId, status: "ACTIVE" } } } },
       }, select: { id: true },
     })) : undefined,
   );
@@ -463,6 +464,14 @@ export function createWorkerHttpServer(deps: {
 
   return {
     server,
+    async purgeDeletedWorkspace(job) {
+      for (const sessionId of job.collabSessionIds) {
+        await collabGateway.closeSession(sessionId, "The project was permanently deleted.");
+        await collabStore.purgeSessionStorage(sessionId);
+      }
+      await fsService.deleteWorkspaceDir(job.pathKey);
+      await fsService.deleteWorkspaceSnapshots(job.workspaceId);
+    },
     fsService,
     terminalGateway,
     collabStore,

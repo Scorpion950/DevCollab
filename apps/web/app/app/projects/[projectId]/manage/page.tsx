@@ -66,6 +66,7 @@ export default async function ProjectManagePage({
       orgId={activeOrg.id}
       orgName={activeOrg.name}
       data={res.data}
+      readOnly={activeOrg.lifecycleStatus !== "ACTIVE"}
     />
   );
 }

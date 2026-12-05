@@ -33,15 +33,18 @@ export function RepositoryOverviewPanel({
   initialOverview,
   initialInstallationId,
   setupNotice,
+  readOnly = false,
 }: {
   project: ProjectDetailDto;
   initialOverview: ProjectRepositoryOverviewDto;
   initialInstallationId?: string | null;
-  setupNotice?: "select" | "cancelled" | "pending" | null;
+  setupNotice?: "select" | "cancelled" | "pending" | "failed" | null;
+  readOnly?: boolean;
 }) {
   const [overview, setOverview] = useState<ProjectRepositoryOverviewDto>(initialOverview);
   const [selectedInstallId, setSelectedInstallId] = useState<string>(
-    initialInstallationId || initialOverview.installations[0]?.githubInstallationId || "",
+    initialOverview.installations.find((item) => item.githubInstallationId === initialInstallationId)?.githubInstallationId
+      ?? initialOverview.installations[0]?.githubInstallationId ?? "",
   );
   const [baseBranch, setBaseBranch] = useState("");
   const [selectedRepoId, setSelectedRepoId] = useState<string>("");
@@ -60,12 +63,16 @@ export function RepositoryOverviewPanel({
   );
   const [loadingBranches, setLoadingBranches] = useState(false);
   const [savingBranch, setSavingBranch] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(setupNotice === "failed"
+    ? "GitHub authorization could not be completed. Start again to connect a repository."
+    : null);
   const [notice, setNotice] = useState<string | null>(
     setupNotice === "pending" ? "Installation is awaiting GitHub organization approval. You can continue without a repository and authorize again after approval." : setupNotice === "cancelled"
-      ? "GitHub App installation was cancelled. No repository was connected."
+      ? "GitHub setup was cancelled. You can continue working or try again."
       : setupNotice === "select"
-        ? "GitHub installation verified. Select a repository below to connect it to this project."
+        ? initialOverview.installations.length
+          ? "GitHub account authorized. Select a repository to connect it to this project."
+          : "GitHub account authorized. Install the App or request installation access to select a repository."
         : null,
   );
 
@@ -235,6 +242,7 @@ export function RepositoryOverviewPanel({
 
   const repo = overview.repository;
   const appStatus = overview.githubApp;
+  const canManageRepository = overview.canManageRepository && !readOnly;
 
   return (
     <>
@@ -264,7 +272,7 @@ export function RepositoryOverviewPanel({
                 type="button"
                 variant="secondary"
                 size="compact"
-                disabled={syncing || !appStatus.configured}
+                disabled={readOnly || syncing || !appStatus.configured}
                 onClick={handleSyncNow}
               >
                 <RefreshCw size={14} className={syncing ? "spin-icon" : ""} />
@@ -289,7 +297,7 @@ export function RepositoryOverviewPanel({
       )}
       {notice && (
         <StatusBanner
-          variant="success"
+          variant={setupNotice === "pending" || setupNotice === "cancelled" ? "warning" : "success"}
           message={notice}
           onDismiss={() => setNotice(null)}
         />
@@ -332,7 +340,7 @@ export function RepositoryOverviewPanel({
             <span className="badge">1 repository per project</span>
           </div>
 
-          {!overview.canManageRepository ? (
+          {!canManageRepository ? (
             <div className="empty-panel">
               <ShieldCheck size={24} />
               <h3>No repository connected yet</h3>
@@ -350,10 +358,9 @@ export function RepositoryOverviewPanel({
             <div className="form-stack">
               <div className="overview-task-row" style={{ background: "var(--well)" }}>
                 <div>
-                  <strong>Step 1 · Authorize a GitHub account or organization</strong>
+                  <strong>Set up GitHub access</strong>
                   <p className="field-hint" style={{ marginTop: ".2rem" }}>
-                    Install or configure the DevCollab GitHub App on GitHub to grant read access to
-                    repository metadata and pull requests.
+                    Install or configure the App to grant repository access on GitHub. If it is already installed, authorize your GitHub account to see repositories you can access.
                   </p>
                   <Button type="button" size="compact" variant="secondary" disabled={startingInstall || project.status === "ARCHIVED"} onClick={() => void handleStartGitHubInstall(true)}>Install or configure App</Button>
                 </div>
@@ -364,14 +371,13 @@ export function RepositoryOverviewPanel({
                   onClick={() => void handleStartGitHubInstall()}
                 >
                   <PlugZap size={14} />
-                  {startingInstall
-                    ? "Redirecting to GitHub…"
-                    : overview.installations.length > 0
-                      ? "Authorize GitHub account"
-                      : "Authorize GitHub account"}
+                  {startingInstall ? "Redirecting to GitHub…" : "Authorize GitHub account"}
                 </Button>
               </div>
 
+              {!overview.installations.length && !overview.authorizationError && (
+                <p className="field-hint">No accessible App installations. Install the App on GitHub or ask an installation owner for access.</p>
+              )}
               {overview.installations.length > 0 && (
                 <form onSubmit={handleConnectRepo} className="form-stack" style={{ marginTop: ".5rem" }}>
                   <strong>Step 2 · Choose installation and repository</strong>
@@ -505,7 +511,7 @@ export function RepositoryOverviewPanel({
                   <dd>
                     <span className="inline-actions" style={{ gap: ".45rem", flexWrap: "wrap" }}>
                       <code>{repo.baseBranch ?? repo.defaultBranch}</code>
-                      {overview.canManageRepository && !branchEditorOpen && project.status === "ACTIVE" && (
+                      {canManageRepository && !branchEditorOpen && project.status === "ACTIVE" && (
                         <button
                           type="button"
                           className="text-action-link"
@@ -541,7 +547,7 @@ export function RepositoryOverviewPanel({
                 </div>
               </dl>
 
-              {branchEditorOpen && overview.canManageRepository && (
+              {branchEditorOpen && canManageRepository && (
                 <form
                   onSubmit={handleSaveBranch}
                   className="repo-branch-switcher"
@@ -602,7 +608,7 @@ export function RepositoryOverviewPanel({
                 </p>
               )}
 
-              {overview.canManageRepository && (
+              {canManageRepository && (
                 <div
                   className="inline-actions"
                   style={{

@@ -1,7 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
-const { mkdtemp, readFile, rm, symlink, writeFile } = require("node:fs/promises");
+const { mkdir, mkdtemp, readFile, rm, symlink, writeFile } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const path = require("node:path");
 const { PassThrough } = require("node:stream");
@@ -225,6 +225,13 @@ test("WorkspaceFilesystemService initializes isolated Git repo with zero remotes
     assert.ok(restored.restoredFiles >= 1);
     const readmeRestored = await readFile(path.join(rootDir, "ws_test_001", "repo", "README.md"), "utf8");
     assert.match(readmeRestored, /Local dirty edit/);
+    const unrelatedWorkspace = path.join(snapDir, "ws_db_2");
+    await mkdir(unrelatedWorkspace);
+    await writeFile(path.join(unrelatedWorkspace, "snapshot.tar.gz"), "unrelated");
+    await fsService.deleteWorkspaceSnapshots("ws_db_1");
+    await fsService.deleteWorkspaceSnapshots("ws_db_1");
+    await assert.rejects(() => readFile(path.join(snapDir, snap.storageKey)), { code: "ENOENT" });
+    assert.equal(await readFile(path.join(unrelatedWorkspace, "snapshot.tar.gz"), "utf8"), "unrelated");
   } finally {
     await rm(base, { recursive: true, force: true });
   }

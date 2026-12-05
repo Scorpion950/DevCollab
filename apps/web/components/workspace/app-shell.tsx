@@ -12,6 +12,8 @@ import {
   MailPlus,
   Menu,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Settings,
   ShieldCheck,
@@ -123,11 +125,14 @@ export function AppShell({
   const pathname = usePathname();
   const router = useRouter();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [switchError, setSwitchError] = useState<string | null>(null);
   const [isSwitching, startSwitch] = useTransition();
   const switcherRef = useRef<HTMLDivElement>(null);
   const drawerBtnRef = useRef<HTMLButtonElement>(null);
+  const closeDrawerRef = useRef<HTMLButtonElement>(null);
+  const restoreDrawerFocus = useRef(false);
   const lastSyncCheckRef = useRef<number>(0);
   const syncVersionRef = useRef<string>(
     permissionsVersion ??
@@ -135,6 +140,21 @@ export function AppShell({
   );
   const refreshInFlightRef = useRef<boolean>(false);
   const { theme, toggleTheme } = useWorkspaceTheme();
+
+  useEffect(() => {
+    if (!drawerOpen) {
+      if (restoreDrawerFocus.current) {
+        drawerBtnRef.current?.focus();
+        restoreDrawerFocus.current = false;
+      }
+      return;
+    }
+    closeDrawerRef.current?.focus();
+    const media = window.matchMedia("(max-width: 960px)");
+    const closeOnDesktop = () => { if (!media.matches) setDrawerOpen(false); };
+    media.addEventListener("change", closeOnDesktop);
+    return () => media.removeEventListener("change", closeOnDesktop);
+  }, [drawerOpen]);
 
   useEffect(() => {
     syncVersionRef.current =
@@ -208,8 +228,8 @@ export function AppShell({
       if (event.key === "Escape") {
         setSwitcherOpen(false);
         if (drawerOpen) {
+          restoreDrawerFocus.current = true;
           setDrawerOpen(false);
-          drawerBtnRef.current?.focus();
         }
       }
     }
@@ -250,11 +270,14 @@ export function AppShell({
   }
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-sidebar-collapsed={sidebarCollapsed}>
       <div
         className="sidebar-backdrop"
         data-open={drawerOpen}
-        onClick={() => setDrawerOpen(false)}
+        onClick={() => {
+          restoreDrawerFocus.current = true;
+          setDrawerOpen(false);
+        }}
         aria-hidden="true"
       />
 
@@ -265,14 +288,28 @@ export function AppShell({
         aria-label="Workspace navigation"
       >
         <div className="sidebar-brand-row">
-          <Wordmark href="/app" onNavigate={() => setDrawerOpen(false)} />
+          <div className="sidebar-wordmark">
+            <Wordmark href="/app" onNavigate={() => setDrawerOpen(false)} />
+          </div>
           <button
+            type="button"
+            className="sidebar-collapse"
+            aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            aria-expanded={!sidebarCollapsed}
+            aria-controls="workspace-navigation"
+            onClick={() => { setSwitcherOpen(false); setSidebarCollapsed(!sidebarCollapsed); }}
+          >
+            {sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
+          </button>
+          <button
+            ref={closeDrawerRef}
             type="button"
             className="sidebar-close"
             aria-label="Close navigation"
             onClick={() => {
+              restoreDrawerFocus.current = true;
               setDrawerOpen(false);
-              drawerBtnRef.current?.focus();
             }}
           >
             <X size={18} />
@@ -286,9 +323,15 @@ export function AppShell({
             aria-expanded={switcherOpen}
             aria-haspopup="menu"
             aria-busy={isSwitching}
+            aria-label={`Switch organization${activeOrganization ? `: ${activeOrganization.name}` : ""}`}
+            title="Switch organization"
             disabled={isSwitching}
-            onClick={() => setSwitcherOpen((prev) => !prev)}
+            onClick={() => {
+              if (sidebarCollapsed && !drawerOpen) setSidebarCollapsed(false);
+              setSwitcherOpen((prev) => !prev);
+            }}
           >
+            <Building2 className="sidebar-org-icon" size={17} />
             <span className="org-switcher-meta">
               <strong>
                 {isSwitching
@@ -352,7 +395,7 @@ export function AppShell({
           </p>
         )}
 
-        <nav className="sidebar-section" aria-label="Primary workspace sections">
+        <nav id="workspace-navigation" className="sidebar-section" aria-label="Primary workspace sections">
           <p className="sidebar-heading">
             {activeOrganization ? (isOrgAdmin ? "Organization" : "Developer Workspace") : "Onboarding"}
           </p>
@@ -362,20 +405,22 @@ export function AppShell({
               <PendingLink
                 href="/app"
                 className="sidebar-link"
+                title="Setup organization"
                 aria-current={isActive("/app") ? "page" : undefined}
                 onClick={() => setDrawerOpen(false)}
               >
                 <Building2 size={17} />
-                Setup organization
+                <span className="sidebar-label">Setup organization</span>
               </PendingLink>
               <PendingLink
                 href="/app/organizations/new"
                 className="sidebar-link"
+                title="Create organization"
                 aria-current={isActive("/app/organizations/new") ? "page" : undefined}
                 onClick={() => setDrawerOpen(false)}
               >
                 <Plus size={17} />
-                Create organization
+                <span className="sidebar-label">Create organization</span>
               </PendingLink>
             </>
           ) : (
@@ -383,67 +428,74 @@ export function AppShell({
               <PendingLink
                 href="/app"
                 className="sidebar-link"
+                title={isOrgAdmin ? "Overview" : "Workspace"}
                 aria-current={isActive("/app") ? "page" : undefined}
                 onClick={() => setDrawerOpen(false)}
               >
                 <LayoutDashboard size={17} />
-                {isOrgAdmin ? "Overview" : "Workspace"}
+                <span className="sidebar-label">{isOrgAdmin ? "Overview" : "Workspace"}</span>
               </PendingLink>
               <PendingLink
                 href="/app/projects"
                 className="sidebar-link"
+                title="Projects"
                 aria-current={isActive("/app/projects") ? "page" : undefined}
                 onClick={() => setDrawerOpen(false)}
               >
                 <FolderGit2 size={17} />
-                Projects
+                <span className="sidebar-label">Projects</span>
               </PendingLink>
               <PendingLink
                 href="/app/tasks"
                 className="sidebar-link"
+                title="Tasks"
                 aria-current={isActive("/app/tasks") ? "page" : undefined}
                 onClick={() => setDrawerOpen(false)}
               >
                 <ListTodo size={17} />
-                Tasks
+                <span className="sidebar-label">Tasks</span>
               </PendingLink>
               <PendingLink
                 href="/app/members"
                 className="sidebar-link"
+                title="Members"
                 aria-current={isActive("/app/members") ? "page" : undefined}
                 onClick={() => setDrawerOpen(false)}
               >
                 <UsersRound size={17} />
-                Members
+                <span className="sidebar-label">Members</span>
               </PendingLink>
               {isOrgAdmin && (
                 <>
                   <PendingLink
                     href="/app/analytics"
                     className="sidebar-link"
+                    title="Analytics"
                     aria-current={isActive("/app/analytics") ? "page" : undefined}
                     onClick={() => setDrawerOpen(false)}
                   >
                     <BarChart3 size={17} />
-                    Analytics
+                    <span className="sidebar-label">Analytics</span>
                   </PendingLink>
                   <PendingLink
                     href="/app/invitations"
                     className="sidebar-link"
+                    title="Invitations"
                     aria-current={isActive("/app/invitations") ? "page" : undefined}
                     onClick={() => setDrawerOpen(false)}
                   >
                     <MailPlus size={17} />
-                    Invitations
+                    <span className="sidebar-label">Invitations</span>
                   </PendingLink>
                   <PendingLink
                     href="/app/settings"
                     className="sidebar-link"
+                    title="Organization settings"
                     aria-current={isActive("/app/settings") ? "page" : undefined}
                     onClick={() => setDrawerOpen(false)}
                   >
                     <Settings size={17} />
-                    Organization settings
+                    <span className="sidebar-label">Organization settings</span>
                   </PendingLink>
                 </>
               )}
@@ -461,14 +513,15 @@ export function AppShell({
                   key={project.id}
                   href={href}
                   className="sidebar-link"
+                  title={project.name}
                   aria-current={pathname === href ? "page" : undefined}
                   onClick={() => setDrawerOpen(false)}
                 >
                   <ShieldCheck size={16} />
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <span className="sidebar-label">
                     {project.name}
+                    <small className="sidebar-link-key">Project key: {project.key}</small>
                   </span>
-                  <span className="sidebar-link-key">{project.key}</span>
                 </PendingLink>
               );
             })}
@@ -480,11 +533,12 @@ export function AppShell({
           <PendingLink
             href="/app/profile"
             className="sidebar-link"
+            title="Profile"
             aria-current={isActive("/app/profile") ? "page" : undefined}
             onClick={() => setDrawerOpen(false)}
           >
             <UserRound size={17} />
-            Profile
+            <span className="sidebar-label">Profile</span>
           </PendingLink>
         </nav>
 
@@ -498,7 +552,7 @@ export function AppShell({
         </div>
       </aside>
 
-      <div className="app-content-col">
+      <div className="app-content-col" inert={drawerOpen}>
         <header className="app-topbar">
           <div className="topbar-left">
             <button
@@ -545,6 +599,9 @@ export function AppShell({
         </header>
 
         <main id="main" className={isWideWorkbench ? "app-main app-main-wide" : "app-main"}>
+          {activeOrganization?.lifecycleStatus === "COMPLETED" && (
+            <p className="banner">This organization is completed. Its workspace is read-only.</p>
+          )}
           {children}
         </main>
       </div>

@@ -67,6 +67,9 @@ function createMockDb() {
   }
 
   const prisma = {
+    agentRun: { updateMany: async () => ({ count: 0 }) },
+    collabSession: { updateMany: async () => ({ count: 0 }) },
+    devWorkspace: { updateMany: async () => ({ count: 0 }) },
     user: {
       findUnique: async ({ where }) => {
         if (where.id) return state.users.get(where.id) ?? null;

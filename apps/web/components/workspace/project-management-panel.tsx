@@ -4,8 +4,6 @@ import { useActionState, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  Archive,
-  ArchiveRestore,
   ArrowLeft,
   Check,
   Pencil,
@@ -23,7 +21,6 @@ import type {
   ProjectRoleTemplateKey,
 } from "@devcollab/shared";
 import {
-  setProjectArchiveAction,
   updateProjectAction,
   updateProjectAiPolicyAction,
   type ActionState,
@@ -37,6 +34,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { StatusBanner } from "../ui/status-banner";
 import { ConfirmDialog } from "./confirm-dialog";
+import { ProjectLifecycleActions } from "./project-lifecycle-actions";
 import { ProjectSubnav } from "./project-subnav";
 import { formatDateTime } from "./task-badges";
 
@@ -66,10 +64,12 @@ export function ProjectManagementPanel({
   orgId,
   orgName,
   data,
+  readOnly = false,
 }: {
   orgId: string;
   orgName: string;
   data: ProjectManagementDashboardDto;
+  readOnly?: boolean;
 }) {
   const router = useRouter();
   const {
@@ -376,7 +376,7 @@ export function ProjectManagementPanel({
         <div>
           <p className="eyebrow">
             <ShieldCheck size={14} /> Project management ·{" "}
-            <span className="project-key">{project.key}</span>
+            <span className="project-key">Project key: {project.key}</span>
             <span className={`badge ${project.status === "ACTIVE" ? "badge-accent" : "badge-warm"}`}>
               {project.status}
             </span>
@@ -401,40 +401,8 @@ export function ProjectManagementPanel({
               <ArrowLeft size={14} /> Project overview
             </Link>
           </Button>
-          {canArchiveOrRestore && (
-            <Button
-              type="button"
-              variant="secondary"
-              size="compact"
-              disabled={busy}
-              onClick={() =>
-                setConfirmState({
-                  title:
-                    project.status === "ACTIVE"
-                      ? `Archive ${project.name}?`
-                      : `Restore ${project.name}?`,
-                  description:
-                    project.status === "ACTIVE"
-                      ? "Archiving marks this project read-only until restored by an Owner or Admin."
-                      : "Restoring returns this project to active workspace status.",
-                  confirmLabel:
-                    project.status === "ACTIVE" ? "Archive project" : "Restore project",
-                  danger: project.status === "ACTIVE",
-                  run: () =>
-                    setProjectArchiveAction(orgId, project.id, project.status === "ACTIVE"),
-                })
-              }
-            >
-              {project.status === "ACTIVE" ? (
-                <>
-                  <Archive size={14} /> Archive project
-                </>
-              ) : (
-                <>
-                  <ArchiveRestore size={14} /> Restore project
-                </>
-              )}
-            </Button>
+          {canArchiveOrRestore && !readOnly && (
+            <ProjectLifecycleActions orgId={orgId} project={project} />
           )}
         </div>
       </header>
@@ -492,6 +460,7 @@ export function ProjectManagementPanel({
                     readOnly={!canAssignProjectManager}
                     aria-describedby={!canAssignProjectManager ? "key-lock-note" : undefined}
                   />
+                  <span className="field-hint">Short identifier shown in task references, such as {project.key}-12.</span>
                   {!canAssignProjectManager && (
                     <span id="key-lock-note" className="field-hint">
                       Only organization Owners or Admins can rename project keys.

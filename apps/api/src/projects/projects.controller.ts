@@ -172,6 +172,22 @@ export class ProjectsController {
     );
   }
 
+  @Delete(":projectId")
+  @UseGuards(ProjectAccessGuard, WriteRateLimitGuard)
+  @RequireProjectAccess("manage")
+  @RequireOrgRoles("OWNER", "ADMIN")
+  async permanentlyDelete(
+    @Req() request: ScopedRequest,
+    @Param("orgId") orgId: string,
+    @Param("projectId") projectId: string,
+    @Body() body: { confirmation?: unknown },
+  ) {
+    if (!request.userId || !request.orgContext) throw new UnauthorizedException();
+    return this.projects.permanentlyDeleteProject(
+      request.userId, request.orgContext.membership.role, orgId, projectId, body?.confirmation,
+    );
+  }
+
   @Get(":projectId/roles/catalog")
   @UseGuards(ProjectAccessGuard)
   @RequireProjectAccess("view")

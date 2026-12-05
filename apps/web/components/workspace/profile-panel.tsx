@@ -15,6 +15,7 @@ import {
   type ActionState,
 } from "@/app/app/actions";
 import { Button } from "@/components/ui/button";
+import { logout } from "@/app/auth/actions";
 import { PendingLink } from "@/components/ui/pending-link";
 import { useWorkspaceTheme } from "@/components/workspace-theme/workspace-theme";
 import { ConfirmDialog } from "./confirm-dialog";
@@ -25,18 +26,21 @@ export function ProfilePanel({
   activeOrgId,
   completedOrganizations = [],
   completionHistory = [],
+  connections,
 }: {
   user: UserSummary;
   organizations: OrganizationSummary[];
   activeOrgId: string | null;
   completedOrganizations?: OrganizationSummary[];
   completionHistory?: OrganizationCompletionRecordDto[];
+  connections: { signInMethods: string[]; githubAuthorizationExpiresAt: string | null } | null;
 }) {
   const { theme, toggleTheme } = useWorkspaceTheme();
   const [feedback, setFeedback] = useState<ActionState | null>(null);
   const [leaveTarget, setLeaveTarget] = useState<OrganizationSummary | null>(null);
   const [switchingOrgId, setSwitchingOrgId] = useState<string | null>(null);
   const [busy, startTransition] = useTransition();
+  const expiresAt = connections?.githubAuthorizationExpiresAt;
 
   function handleSwitch(orgId: string) {
     setFeedback(null);
@@ -86,9 +90,9 @@ export function ProfilePanel({
           <p className="eyebrow">
             <span className="index-mark" /> Personal account
           </p>
-          <h1>Profile &amp; organizations</h1>
+          <h1>Profile</h1>
           <p className="page-subtitle">
-            Manage your workspace theme preference and switch between organizations you belong to.
+            Your sign-in methods, repository access, and workspace preferences.
           </p>
         </div>
 
@@ -107,6 +111,49 @@ export function ProfilePanel({
           </span>
         </p>
       )}
+      {feedback?.success && <p className="banner banner-success" role="status">{feedback.success}</p>}
+
+      <div className="panel-grid">
+        <section className="app-card" aria-labelledby="profile-details">
+          <div className="app-card-header"><h2 id="profile-details">Personal details</h2></div>
+          <div className="member-cell">
+            <span className="avatar" aria-hidden="true">
+              {user.image && /^https:\/\//.test(user.image)
+                // eslint-disable-next-line @next/next/no-img-element
+                ? <img src={user.image} alt="" referrerPolicy="no-referrer" />
+                : (user.name || user.email).slice(0, 1).toUpperCase()}
+            </span>
+            <div className="member-cell-text">
+              <strong>{user.name || "DevCollab user"}</strong>
+              <small>{user.email}</small>
+            </div>
+          </div>
+        </section>
+        <section className="app-card" aria-labelledby="profile-connections">
+          <div className="app-card-header"><h2 id="profile-connections">Connected accounts</h2></div>
+          <dl className="form-stack">
+            <div>
+              <dt>DevCollab sign-in</dt>
+              <dd className="field-hint">
+                {connections?.signInMethods.map((method) => ({
+                  google: "Google", github: "GitHub", credentials: "Email and password",
+                })[method] ?? method).join(", ") || "Sign-in methods unavailable"}
+              </dd>
+            </div>
+            <div>
+              <dt>GitHub repository access</dt>
+              <dd className="field-hint">{!connections ? "Authorization status unavailable" : !expiresAt
+                ? "Authorization required" : Date.parse(expiresAt) > Date.now()
+                  ? <>Authorized through <time dateTime={expiresAt}>{expiresAt.slice(0, 16).replace("T", " ")} UTC</time></>
+                  : "Authorization expired"}</dd>
+            </div>
+          </dl>
+          <p className="field-hint">Authorize a GitHub account and choose a repository from a project’s Repository tab.</p>
+          <Button asChild variant="secondary" size="compact">
+            <PendingLink href="/app/projects">Open projects</PendingLink>
+          </Button>
+        </section>
+      </div>
 
       <div className="panel-grid">
         <section className="app-card" aria-labelledby="profile-identity-heading">
@@ -189,21 +236,11 @@ export function ProfilePanel({
 
         <section className="app-card" aria-labelledby="profile-preferences-heading">
           <div className="app-card-header">
-            <h2 id="profile-preferences-heading">Account &amp; appearance</h2>
+            <h2 id="profile-preferences-heading">Preferences</h2>
           </div>
 
           <div className="form-stack">
-            <div className="member-cell">
-              <span className="avatar">
-                {(user.name || user.email).slice(0, 1).toUpperCase()}
-              </span>
-              <div className="member-cell-text">
-                <strong>{user.name || "DevCollab user"}</strong>
-                <small>{user.email}</small>
-              </div>
-            </div>
-
-            <div style={{ paddingTop: ".85rem", borderTop: "1px solid var(--border)" }}>
+            <div>
               <p className="field-group" style={{ marginBottom: ".5rem" }}>
                 Application theme
               </p>
@@ -220,6 +257,13 @@ export function ProfilePanel({
         </section>
       </div>
 
+      <section className="app-card" aria-labelledby="profile-security">
+        <div className="app-card-header"><h2 id="profile-security">Security</h2></div>
+        <form action={logout}>
+          <Button size="compact" variant="secondary" type="submit"><LogOut size={15} /> Sign out</Button>
+        </form>
+      </section>
+
       {(completedOrganizations.length > 0 || completionHistory.length > 0) && (
         <section className="app-card" aria-labelledby="profile-completed-heading" style={{ marginTop: "1rem" }}>
           <div className="app-card-header">
@@ -228,11 +272,28 @@ export function ProfilePanel({
               {completedOrganizations.length + completionHistory.filter((record) => record.organizationId === null).length} records
             </span>
           </div>
-          {completionHistory.length === 0 ? (
-            <p className="field-hint">No organization completion history yet.</p>
-          ) : (
-            <div className="form-stack">
-              {completionHistory.map((record) => (
+          <div className="form-stack">
+              {completedOrganizations.map((org) => (
+                <article className="member-cell" key={org.id}>
+                  <div className="member-cell-text">
+                    <strong>{org.name}</strong>
+                    <small>{org.role === "OWNER" ? "Owner" : org.role === "ADMIN" ? "Admin" : "Member"} · {org.lifecycleStatus === "COMPLETED" ? "Completed" : "Deletion scheduled"}</small>
+                  </div>
+                  <div className="inline-actions">
+                    {org.lifecycleStatus === "COMPLETED" && (
+                      <Button type="button" size="compact" variant="secondary" disabled={busy} onClick={() => handleSwitch(org.id)}>
+                        View completed workspace
+                      </Button>
+                    )}
+                    {org.role === "OWNER" && (org.lifecycleStatus === "COMPLETED" ? (
+                      <Button type="button" size="compact" disabled={busy} onClick={() => handleReopen(org.id)}>Resume organization</Button>
+                    ) : (
+                      <Button type="button" size="compact" variant="secondary" disabled={busy} onClick={() => handleCancelDeletion(org.id)}>Cancel deletion</Button>
+                    ))}
+                  </div>
+                </article>
+              ))}
+              {completionHistory.filter((record) => !completedOrganizations.some((org) => org.id === record.organizationId)).map((record) => (
                 <article key={record.id} className="member-cell" style={{ justifyContent: "space-between" }}>
                   <div>
                     <strong>{record.status === "DELETED" ? "Permanently deleted" : record.status === "DELETION_SCHEDULED" ? "Deletion scheduled" : "Work completed"} — {record.formerOrganizationName}</strong>
@@ -244,39 +305,9 @@ export function ProfilePanel({
                           : `Completed ${new Date(record.completedAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`}
                     </p>
                   </div>
-                  {record.organizationId && record.status !== "DELETED" && (
-                    <div className="inline-actions">
-                      <span className="badge badge-accent">
-                        {record.status === "DELETION_SCHEDULED" ? "Deletion recovery" : "Read-only archive"}
-                      </span>
-                      {record.status === "COMPLETED" && (
-                        <Button
-                          type="button"
-                          size="compact"
-                          variant="secondary"
-                          disabled={busy}
-                          onClick={() => handleReopen(record.organizationId!)}
-                        >
-                          Reopen
-                        </Button>
-                      )}
-                      {record.status === "DELETION_SCHEDULED" && (
-                        <Button
-                          type="button"
-                          size="compact"
-                          variant="secondary"
-                          disabled={busy}
-                          onClick={() => handleCancelDeletion(record.organizationId!)}
-                        >
-                          Cancel Deletion
-                        </Button>
-                      )}
-                    </div>
-                  )}
                 </article>
               ))}
             </div>
-          )}
         </section>
       )}
 

@@ -14,6 +14,7 @@ export function ConfirmDialog({
   onCancel,
   confirmationText,
   confirmationLabel,
+  error,
 }: {
   open: boolean;
   title: string;
@@ -21,10 +22,11 @@ export function ConfirmDialog({
   confirmLabel?: string;
   busy?: boolean;
   danger?: boolean;
-  onConfirm: () => void;
+  onConfirm: (typedName: string) => void;
   onCancel: () => void;
   confirmationText?: string;
   confirmationLabel?: string;
+  error?: string;
 }) {
   const titleId = useId();
   const descId = useId();
@@ -98,6 +100,7 @@ export function ConfirmDialog({
       >
         <h2 id={titleId}>{title}</h2>
         <p id={descId}>{description}</p>
+        {error && <p className="banner banner-error" role="alert">{error}</p>}
         {confirmationText && (
           <label className="field-group" style={{ marginTop: ".75rem" }}>
             {confirmationLabel ?? "Type the name to confirm"}
@@ -127,7 +130,7 @@ export function ConfirmDialog({
               type="button"
               className="btn-danger-ghost"
               disabled={busy || (confirmationText ? typedName !== confirmationText : false)}
-              onClick={onConfirm}
+              onClick={() => onConfirm(typedName)}
             >
               {busy ? "Working…" : confirmLabel}
             </button>
@@ -136,7 +139,7 @@ export function ConfirmDialog({
               type="button"
               size="compact"
               disabled={busy || (confirmationText ? typedName !== confirmationText : false)}
-              onClick={onConfirm}
+              onClick={() => onConfirm(typedName)}
             >
               {busy ? "Working…" : confirmLabel}
             </Button>

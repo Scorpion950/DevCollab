@@ -25,6 +25,7 @@ import type {
   ProjectSummaryDto,
 } from "@devcollab/shared";
 import { GitHubRepositoryPicker } from "./github-repository-picker";
+import { ProjectLifecycleActions } from "./project-lifecycle-actions";
 import { PREDEFINED_PROJECT_ROLES } from "@/lib/project-roles";
 import { Button } from "@/components/ui/button";
 import { PendingLink } from "@/components/ui/pending-link";
@@ -45,8 +46,10 @@ function suggestKey(name: string): string {
 }
 
 export function ProjectsDirectory({
+  orgId,
   orgName,
   orgRole,
+  readOnly = false,
   projects,
   orgMembers,
   currentUserId,
@@ -55,9 +58,10 @@ export function ProjectsDirectory({
   setupNotice,
   githubError,
 }: {
-  orgId?: string;
+  orgId: string;
   orgName: string;
   orgRole: OrganizationRole;
+  readOnly?: boolean;
   projects: ProjectSummaryDto[];
   orgMembers: OrganizationMemberDto[];
   currentUserId: string;
@@ -67,7 +71,7 @@ export function ProjectsDirectory({
   githubError?: string;
 }) {
   const router = useRouter();
-  const canCreate = orgRole === "OWNER" || orgRole === "ADMIN";
+  const canCreate = !readOnly && (orgRole === "OWNER" || orgRole === "ADMIN");
   const [showCreate, setShowCreate] = useState(canCreate && initialOpenCreate);
   const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(resumeProject ? 2 : 1);
   const [createdProject, setCreatedProject] = useState<ProjectDetailDto | null>(resumeProject);
@@ -127,11 +131,16 @@ export function ProjectsDirectory({
         { cache: "no-store" },
       );
       const data = await res.json().catch(() => null);
-      if (!res.ok) return;
+      if (!res.ok) {
+        setWizardError(data?.message ?? "Could not load GitHub repository options.");
+        return;
+      }
       const ov = data as ProjectRepositoryOverviewDto;
       setRepoOverview(ov);
       const firstInstall = ov.installations[0]?.githubInstallationId ?? "";
       setSelectedInstallId(firstInstall);
+    } catch {
+      setWizardError("Could not load GitHub repository options.");
     } finally {
       setLoadingRepoStep(false);
     }
@@ -199,6 +208,8 @@ export function ProjectsDirectory({
         return;
       }
       window.location.assign(data.installUrl);
+    } catch {
+      setWizardError("Could not start GitHub setup. Try again.");
     } finally {
       setConnectingRepo(false);
     }
@@ -382,7 +393,7 @@ export function ProjectsDirectory({
                     }}
                     placeholder="ATL"
                   />
-                  <span className="field-hint">2–10 uppercase letters or digits (e.g. ATL).</span>
+                  <span className="field-hint">Short identifier used in task references, such as ATL-12. Use 2–10 letters or digits and start with a letter.</span>
                 </label>
               </div>
 
@@ -461,12 +472,15 @@ export function ProjectsDirectory({
 
               {loadingRepoStep ? (
                 <p className="field-hint">Loading GitHub App installation options…</p>
-              ) : repoOverview?.repository ? (
+              ) : repoOverview?.repository?.status === "CONNECTED" ? (
                 <p className="banner banner-success">
                   Connected to <strong>{repoOverview.repository.fullName}</strong>.
                 </p>
               ) : (
                 <>
+                  {repoOverview?.authorizationError && (
+                    <p className="banner banner-neutral" role="status">{repoOverview.authorizationError}</p>
+                  )}
                   {repoOverview && !repoOverview.githubApp.configured && (
                     <p className="banner banner-neutral">
                       GitHub App credentials are not configured on this server yet (missing{" "}
@@ -702,7 +716,7 @@ export function ProjectsDirectory({
             {filtered.map((project) => (
               <article key={project.id} className="project-card">
                 <div className="project-card-top">
-                  <span className="project-key">{project.key}</span>
+                  <span className="project-key">Project key: {project.key}</span>
                   <div className="inline-actions" style={{ gap: ".35rem" }}>
                     {project.currentUserRoleLabel && (
                       <span className="badge">{project.currentUserRoleLabel}</span>
@@ -753,6 +767,7 @@ export function ProjectsDirectory({
                     </Button>
                   )}
                 </div>
+                {canCreate && project.canManageProject && <ProjectLifecycleActions orgId={orgId} project={project} menu />}
               </article>
             ))}
           </div>

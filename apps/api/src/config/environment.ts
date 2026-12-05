@@ -3,6 +3,10 @@ export interface GitHubConfiguration {
   appSlug?: string;
   privateKey?: string;
   webhookSecret?: string;
+  clientId?: string;
+  clientSecret?: string;
+  callbackUrl?: string;
+  tokenEncryptionKey?: string;
   apiBaseUrl: string;
 }
 
@@ -294,7 +298,9 @@ export function validateEnvironment(env: Record<string, unknown>): AppConfigurat
     throw new Error("WORKSPACE_TTL_HOURS must be an integer between 1 and 720.");
   }
 
-  // ConfigModule copies only validated scalar values from .env into process.env.
+  const optionalGitHubValue = (name: string) =>
+    typeof env[name] === "string" ? env[name].trim() || undefined : undefined;
+
   return {
     http: { port, origins },
     DATABASE_URL: typeof env.DATABASE_URL === "string" ? env.DATABASE_URL : undefined,
@@ -305,6 +311,10 @@ export function validateEnvironment(env: Record<string, unknown>): AppConfigurat
       appSlug,
       privateKey,
       webhookSecret,
+      clientId: optionalGitHubValue("GITHUB_APP_CLIENT_ID"),
+      clientSecret: optionalGitHubValue("GITHUB_APP_CLIENT_SECRET"),
+      callbackUrl: optionalGitHubValue("GITHUB_APP_CALLBACK_URL"),
+      tokenEncryptionKey: optionalGitHubValue("GITHUB_TOKEN_ENCRYPTION_KEY"),
       apiBaseUrl: apiBaseRaw,
     },
     ai: {

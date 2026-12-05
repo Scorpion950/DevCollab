@@ -1076,6 +1076,13 @@ model DevWorkspace {
   @@index([expiresAt, status])
 }
 
+model WorkspaceDeletionJob {
+  workspaceId      String   @id
+  pathKey          String
+  collabSessionIds String[]
+  createdAt        DateTime @default(now())
+}
+
 model WorkspaceSnapshot {
   id                 String                  @id @default(cuid())
   workspaceId        String

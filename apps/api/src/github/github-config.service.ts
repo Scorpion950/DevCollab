@@ -94,18 +94,32 @@ export class GitHubConfigService {
   }
 
   requireUserAuthorizationConfig() {
-    const clientId = process.env.GITHUB_APP_CLIENT_ID?.trim();
-    const clientSecret = process.env.GITHUB_APP_CLIENT_SECRET?.trim();
-    const callbackUrl = process.env.GITHUB_APP_CALLBACK_URL?.trim();
-    const encryptionKey = process.env.GITHUB_TOKEN_ENCRYPTION_KEY?.trim();
-    if (!clientId || !clientSecret || !callbackUrl || !encryptionKey || !/^[a-f0-9]{64}$/i.test(encryptionKey)) {
-      throw new ServiceUnavailableException("GitHub repository authorization is not configured. Contact your platform administrator.");
-    }
-    let url: URL;
-    try { url = new URL(callbackUrl); } catch { throw new ServiceUnavailableException("Invalid GitHub callback configuration."); }
-    if (url.username || url.password || url.search || url.hash ||
-      (url.protocol !== "https:" && !(process.env.NODE_ENV !== "production" && url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname)))) {
-      throw new ServiceUnavailableException("GitHub callback must use a reachable HTTPS URL in production.");
+    const cfg = this.config?.get("github", { infer: true });
+    const clientId = cfg?.clientId ?? process.env.GITHUB_APP_CLIENT_ID?.trim();
+    const clientSecret = cfg?.clientSecret ?? process.env.GITHUB_APP_CLIENT_SECRET?.trim();
+    const callbackUrl = cfg?.callbackUrl ?? process.env.GITHUB_APP_CALLBACK_URL?.trim();
+    const encryptionKey = cfg?.tokenEncryptionKey ?? process.env.GITHUB_TOKEN_ENCRYPTION_KEY?.trim();
+    const url = callbackUrl ? URL.parse(callbackUrl) : null;
+    const localHttp = url?.protocol === "http:" && process.env.NODE_ENV !== "production" &&
+      ["localhost", "127.0.0.1"].includes(url.hostname);
+    const validCallback = url && (url.protocol === "https:" || localHttp) &&
+      !url.username && !url.password && !url.search && !url.hash &&
+      url.pathname === "/api/workspace/integrations/github/callback";
+    const validKey = encryptionKey && /^[a-f0-9]{64}$/i.test(encryptionKey);
+    const missingFields = [
+      !clientId && "GITHUB_APP_CLIENT_ID",
+      !clientSecret && "GITHUB_APP_CLIENT_SECRET",
+      !validCallback && "GITHUB_APP_CALLBACK_URL",
+      !validKey && "GITHUB_TOKEN_ENCRYPTION_KEY",
+    ].filter(Boolean);
+    if (!clientId || !clientSecret || !validCallback || !validKey) {
+      throw new ServiceUnavailableException({
+        statusCode: 503,
+        error: "Service Unavailable",
+        message: `GitHub repository authorization requires valid API settings for ${missingFields.join(", ")}. Configure apps/api/.env locally or the deployed API environment.`,
+        code: "GITHUB_AUTHORIZATION_SETUP",
+        missingFields,
+      });
     }
     return { clientId, clientSecret, callbackUrl: url.toString(), encryptionKey: Buffer.from(encryptionKey, "hex") };
   }

@@ -109,10 +109,10 @@ export function OrganizationDashboard({ data }: { data: OrganizationDashboardDto
                 >
                   <div style={{ minWidth: 0 }}>
                     <div className="inline-actions" style={{ gap: ".5rem" }}>
-                      <span className="project-key">{project.key}</span>
                       <PendingLink href={`/app/projects/${project.id}`} style={{ fontWeight: 600 }}>
                         {project.name}
                       </PendingLink>
+                      <span className="project-key">Project key: {project.key}</span>
                       <span className={`badge ${project.status === "ACTIVE" ? "badge-accent" : "badge-warm"}`}>
                         {project.status}
                       </span>

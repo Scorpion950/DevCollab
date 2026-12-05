@@ -58,13 +58,14 @@ export default async function ProjectsPage({
       orgId={activeOrg.id}
       orgName={activeOrg.name}
       orgRole={activeOrg.role}
+      readOnly={activeOrg.lifecycleStatus === "COMPLETED"}
       projects={projectsRes.data}
       orgMembers={membersRes && membersRes.ok ? membersRes.data : []}
       currentUserId={bootstrap.user.id}
       initialOpenCreate={create === "1" || Boolean(resumed?.ok)}
       resumeProject={resumed?.ok ? resumed.data : null}
       setupNotice={setup}
-      githubError={githubError ? "GitHub setup could not be completed. Your saved projects are listed below; open Repository to retry." : undefined}
+      githubError={githubError || setup === "failed" ? "GitHub authorization could not be completed. Your project is saved. Open Repository to retry if setup is closed." : undefined}
     />
   );
 }

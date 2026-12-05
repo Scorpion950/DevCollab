@@ -133,6 +133,7 @@ export async function reopenOrganizationAction(orgId: string): Promise<ActionSta
     { method: "POST" },
   );
   if (!res.ok) return { error: res.message };
+  setActiveOrgCookie(await cookies(), res.data.id);
   revalidatePath("/app", "layout");
   return { success: "Organization reopened." };
 }
@@ -373,6 +374,20 @@ export async function setProjectArchiveAction(
   if (!res.ok) return { error: res.message };
   revalidatePath("/app", "layout");
   return { success: archive ? "Project archived." : "Project restored." };
+}
+
+export async function deleteProjectAction(
+  orgId: string, projectId: string, confirmation: string,
+): Promise<ActionState> {
+  const session = await getAuthenticatedSession();
+  const res = await apiUserFetch<{ deleted: true }>(
+    session.user!.id!,
+    `/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(projectId)}`,
+    { method: "DELETE", body: { confirmation } },
+  );
+  if (!res.ok) return { error: res.message };
+  revalidatePath("/app", "layout");
+  return { success: "Project permanently deleted." };
 }
 
 export async function updateProjectAiPolicyAction(

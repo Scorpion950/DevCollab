@@ -4,6 +4,7 @@ import { createHash, createPrivateKey } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
+import { parseEnv } from "node:util";
 
 const PLACEHOLDER_PATTERNS = [
   /generate-with/i,
@@ -18,23 +19,7 @@ const PLACEHOLDER_PATTERNS = [
 function parseEnvFile(relPath) {
   const full = path.resolve(relPath);
   if (!fs.existsSync(full)) return { exists: false, map: new Map() };
-  const map = new Map();
-  for (const rawLine of fs.readFileSync(full, "utf8").split(/\r?\n/)) {
-    const trimmed = rawLine.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const eq = trimmed.indexOf("=");
-    if (eq <= 0) continue;
-    const key = trimmed.slice(0, eq).trim();
-    let val = trimmed.slice(eq + 1).trim();
-    if (
-      (val.startsWith('"') && val.endsWith('"')) ||
-      (val.startsWith("'") && val.endsWith("'"))
-    ) {
-      val = val.slice(1, -1);
-    }
-    map.set(key, val);
-  }
-  return { exists: true, map };
+  return { exists: true, map: new Map(Object.entries(parseEnv(fs.readFileSync(full, "utf8")))) };
 }
 
 function fingerprint(value) {
@@ -295,8 +280,9 @@ if (webEnv.exists && apiEnv.exists && workerEnv.exists) {
 const googleConfigured = Boolean(webEnv.map.get("AUTH_GOOGLE_ID") && webEnv.map.get("AUTH_GOOGLE_SECRET"));
 const githubOauthConfigured = Boolean(webEnv.map.get("AUTH_GITHUB_ID") && webEnv.map.get("AUTH_GITHUB_SECRET"));
 
-const ghId = apiEnv.map.get("GITHUB_APP_ID") || "";
-const ghSlugRaw = apiEnv.map.get("GITHUB_APP_SLUG") || "";
+const apiSetting = (name) => (process.env[name] ?? apiEnv.map.get(name) ?? "").trim();
+const ghId = apiSetting("GITHUB_APP_ID");
+const ghSlugRaw = apiSetting("GITHUB_APP_SLUG");
 const ghSlugParsed = validateGitHubAppSlug(ghSlugRaw);
 if (ghSlugParsed.error) {
   errors.push(`apps/api/.env: ${ghSlugParsed.error}`);
@@ -306,13 +292,13 @@ if (ghSlugParsed.error) {
   );
 }
 const ghSlug = ghSlugParsed.slug || "";
-const ghPemRaw = (apiEnv.map.get("GITHUB_APP_PRIVATE_KEY") || "").replace(/\\n/g, "\n").trim();
-const ghClientId = apiEnv.map.get("GITHUB_APP_CLIENT_ID") || "";
-const ghClientSecret = apiEnv.map.get("GITHUB_APP_CLIENT_SECRET") || "";
-const ghCallbackUrl = apiEnv.map.get("GITHUB_APP_CALLBACK_URL") || "";
-const ghTokenEncKey = apiEnv.map.get("GITHUB_TOKEN_ENCRYPTION_KEY") || "";
+const ghPemRaw = apiSetting("GITHUB_APP_PRIVATE_KEY").replace(/\\n/g, "\n").trim();
+const ghClientId = apiSetting("GITHUB_APP_CLIENT_ID");
+const ghClientSecret = apiSetting("GITHUB_APP_CLIENT_SECRET");
+const ghCallbackUrl = apiSetting("GITHUB_APP_CALLBACK_URL");
+const ghTokenEncKey = apiSetting("GITHUB_TOKEN_ENCRYPTION_KEY");
 let ghAppStatus = "not configured (optional manual external setup)";
-if (ghId || ghSlugRaw || ghPemRaw || ghClientId || ghClientSecret) {
+if (ghId || ghSlugRaw || ghPemRaw || ghClientId || ghClientSecret || ghCallbackUrl || ghTokenEncKey) {
   let pemValid = false;
   if (ghPemRaw) {
     try {
@@ -325,16 +311,24 @@ if (ghId || ghSlugRaw || ghPemRaw || ghClientId || ghClientSecret) {
   const missingOauth = [];
   if (!ghClientId) missingOauth.push("GITHUB_APP_CLIENT_ID");
   if (!ghClientSecret) missingOauth.push("GITHUB_APP_CLIENT_SECRET");
-  if (!ghCallbackUrl || !isValidHttpUrl(ghCallbackUrl)) missingOauth.push("GITHUB_APP_CALLBACK_URL");
-  if (!ghTokenEncKey || ghTokenEncKey.length < 32 || isPlaceholder(ghTokenEncKey)) {
+  const callback = ghCallbackUrl ? URL.parse(ghCallbackUrl) : null;
+  const localHttp = callback?.protocol === "http:" && process.env.NODE_ENV !== "production" &&
+    ["localhost", "127.0.0.1"].includes(callback.hostname);
+  if (!callback || (callback.protocol !== "https:" && !localHttp) ||
+    callback.username || callback.password || callback.search || callback.hash ||
+    callback.pathname !== "/api/workspace/integrations/github/callback") {
+    missingOauth.push("GITHUB_APP_CALLBACK_URL");
+  }
+  if (!/^[a-f0-9]{64}$/i.test(ghTokenEncKey)) {
     missingOauth.push("GITHUB_TOKEN_ENCRYPTION_KEY");
   }
-  if (ghId && ghSlug && !ghSlugParsed.error && pemValid && missingOauth.length === 0) {
+  const appReady = /^\d+$/.test(ghId) && ghSlug && !ghSlugParsed.error && pemValid;
+  if (missingOauth.length) {
+    warnings.push(`apps/api/.env: Missing or invalid GitHub authorization settings: ${missingOauth.join(", ")}.`);
+  }
+  if (appReady && missingOauth.length === 0) {
     ghAppStatus = "configured";
-  } else if (ghId && ghSlug && !ghSlugParsed.error && pemValid) {
-    warnings.push(
-      `GitHub App OAuth / per-project authorization is incomplete (${missingOauth.join(", ")} missing/invalid).`,
-    );
+  } else if (appReady) {
     ghAppStatus = "app keys valid; missing OAuth/encryption vars";
   } else {
     warnings.push("GitHub App configuration is incomplete or invalid (check ID, slug, or private key PEM).");

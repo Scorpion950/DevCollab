@@ -45,12 +45,14 @@ import {
 } from "../common/validation";
 import { DatabaseService } from "../database/database.service";
 import { TasksService } from "../tasks/tasks.service";
+import { AnalyticsCacheService } from "../analytics/analytics-cache.service";
 
 @Injectable()
 export class ProjectsService {
   constructor(
     private readonly db: DatabaseService,
     @Optional() private readonly tasks?: TasksService,
+    @Optional() private readonly analyticsCache?: AnalyticsCacheService,
   ) {}
 
   private async attachRoleDefinitions<
@@ -883,6 +885,9 @@ export class ProjectsService {
     projectId: string,
     archive: boolean,
   ): Promise<ProjectDetailDto> {
+    if (actorOrgRole !== "OWNER" && actorOrgRole !== "ADMIN") {
+      throw new ForbiddenException("Only organization owners and admins can change project lifecycle.");
+    }
     const project = await this.db.prisma.$transaction(async (tx) => {
       const existing = await tx.project.findFirst({
         where: { id: projectId, organizationId: orgId },
@@ -895,13 +900,29 @@ export class ProjectsService {
         throw new ConflictException("This project is already active.");
       }
 
+      const changedAt = new Date();
       await tx.project.update({
         where: { id: projectId },
         data: {
           status: archive ? "ARCHIVED" : "ACTIVE",
-          archivedAt: archive ? new Date() : null,
+          archivedAt: archive ? changedAt : null,
         },
       });
+      if (archive) {
+        const scope = { organizationId: orgId, projectId };
+        await tx.agentRun.updateMany({
+          where: { ...scope, status: { in: ["QUEUED", "PLANNING", "AWAITING_APPROVAL", "RUNNING", "AWAITING_REVIEW"] } },
+          data: { status: "CANCELLED", cancelRequestedAt: changedAt, completedAt: changedAt, workerId: null, leaseExpiresAt: null },
+        });
+        await tx.collabSession.updateMany({
+          where: { ...scope, status: "ACTIVE" },
+          data: { status: "CLOSED", closedAt: changedAt, closedById: actorUserId },
+        });
+        await tx.devWorkspace.updateMany({
+          where: { ...scope, deletedAt: null, status: { in: ["READY", "ACTIVE", "CREATING"] } },
+          data: { status: "SUSPENDED", suspendedAt: changedAt },
+        });
+      }
 
       await tx.organizationAuditLog.create({
         data: {
@@ -927,7 +948,55 @@ export class ProjectsService {
       });
     });
 
+    this.analyticsCache?.invalidateProject(orgId, projectId);
     return toProjectDetailDto(project, actorUserId, actorOrgRole);
+  }
+
+  async permanentlyDeleteProject(
+    actorUserId: string,
+    actorOrgRole: OrganizationRole,
+    orgId: string,
+    projectId: string,
+    confirmation: unknown,
+  ): Promise<{ deleted: true }> {
+    if (actorOrgRole !== "OWNER" && actorOrgRole !== "ADMIN") {
+      throw new ForbiddenException("Only organization owners and admins can delete projects.");
+    }
+    await this.db.prisma.$transaction(async (tx) => {
+      const project = await tx.project.findFirst({
+        where: { id: projectId, organizationId: orgId },
+        select: { name: true, key: true, status: true },
+      });
+      if (!project) throw new NotFoundException("Project not found in this organization.");
+      if (project.status !== "ARCHIVED") throw new ConflictException("Archive this project before permanently deleting it.");
+      if (confirmation !== project.name) throw new BadRequestException("Type the exact project name to confirm deletion.");
+      const workspaces = await tx.devWorkspace.findMany({
+        where: { organizationId: orgId, projectId },
+        select: { id: true, workspacePathKey: true, collabSessions: { select: { id: true } } },
+      });
+      if (workspaces.length) {
+        await tx.workspaceDeletionJob.createMany({
+          skipDuplicates: true,
+          data: workspaces.map((ws) => ({
+            workspaceId: ws.id,
+            pathKey: ws.workspacePathKey,
+            collabSessionIds: ws.collabSessions.map((session) => session.id),
+          })),
+        });
+      }
+      const deletion = await tx.project.deleteMany({
+        where: { id: projectId, organizationId: orgId, status: "ARCHIVED", name: project.name },
+      });
+      if (!deletion.count) throw new ConflictException("The project changed. Refresh before deleting it.");
+      await tx.organizationAuditLog.create({
+        data: {
+          organizationId: orgId, actorId: actorUserId, action: "PROJECT_DELETED",
+          summary: `Permanently deleted project ${project.name} (${project.key})`,
+        },
+      });
+    });
+    this.analyticsCache?.invalidateProject(orgId, projectId);
+    return { deleted: true };
   }
 
   async assignRole(

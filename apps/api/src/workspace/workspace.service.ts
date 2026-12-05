@@ -18,7 +18,10 @@ export class WorkspaceService {
         where: {
           userId,
           status: "ACTIVE",
-          organization: { lifecycleStatus: "ACTIVE" },
+          OR: [
+            { organization: { lifecycleStatus: "ACTIVE" } },
+            ...(requestedOrgId ? [{ organizationId: requestedOrgId, organization: { lifecycleStatus: "COMPLETED" as const } }] : []),
+          ],
         },
         orderBy: [{ joinedAt: "asc" }],
         include: {
@@ -55,7 +58,7 @@ export class WorkspaceService {
     const organizations = memberships.map(toOrganizationSummary);
     const activeOrganization =
       (requestedOrgId ? organizations.find((org) => org.id === requestedOrgId) : undefined) ??
-      organizations[0] ??
+      organizations.find((org) => org.lifecycleStatus === "ACTIVE") ??
       null;
 
     const managedProjects: ManagedProjectRef[] = activeOrganization

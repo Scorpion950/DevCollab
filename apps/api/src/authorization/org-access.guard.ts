@@ -23,7 +23,7 @@ export class OrgAccessGuard implements CanActivate {
       roles,
     );
     const lifecycle = request.orgContext.organization.lifecycleStatus;
-    const method = context.switchToHttp().getRequest().method?.toUpper?.() ?? "";
+    const method = context.switchToHttp().getRequest().method?.toUpperCase?.() ?? "";
     const url = context.switchToHttp().getRequest().originalUrl ?? "";
     const lifecycleMutation =
       /\/organizations\/[^/?]+\/(complete|reopen|schedule-deletion|cancel-deletion|export)$/.test(url);

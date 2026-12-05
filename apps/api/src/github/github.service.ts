@@ -27,7 +27,7 @@ import type {
   PullRequestState,
   PullRequestsListResponseDto,
 } from "@devcollab/shared";
-import type { ProjectContext } from "../authorization/authorization.constants";
+import type { OrgContext, ProjectContext } from "../authorization/authorization.constants";
 import { AuthorizationService } from "../authorization/authorization.service";
 import {
   toGitHubInstallationDto,
@@ -163,6 +163,12 @@ export class GitHubService {
     return project;
   }
 
+  private requireActiveOrganization(context: OrgContext) {
+    if (context.organization.lifecycleStatus !== "ACTIVE") {
+      throw new ForbiddenException("This organization is read-only.");
+    }
+  }
+
   private async getCurrentProjectRepoRow(orgId: string, projectId: string) {
     return this.db.prisma.projectRepository.findFirst({
       where: {
@@ -194,9 +200,10 @@ export class GitHubService {
   private async userToken(actorUserId: string) {
     const row = await this.db.prisma.gitHubUserAuthorization.findUnique({ where: { userId: actorUserId } });
     if (!row || row.expiresAt <= new Date()) throw new UnauthorizedException("Authorize your GitHub account to select repositories.");
+    const { encryptionKey } = this.config.requireUserAuthorizationConfig();
     try {
       const [iv, tag, encrypted] = row.encryptedToken.split(".").map((s) => Buffer.from(s, "base64url"));
-      const decipher = createDecipheriv("aes-256-gcm", this.config.requireUserAuthorizationConfig().encryptionKey, iv!);
+      const decipher = createDecipheriv("aes-256-gcm", encryptionKey, iv!);
       decipher.setAAD(Buffer.from(actorUserId));
       decipher.setAuthTag(tag!);
       return Buffer.concat([decipher.update(encrypted!), decipher.final()]).toString("utf8");
@@ -224,7 +231,8 @@ export class GitHubService {
     const creds = this.config.requireAppCredentials();
     if (!isValidStrictGitHubAppSlug(creds.appSlug)) throw new ServiceUnavailableException("Invalid GitHub App configuration.");
     const oauth = this.config.requireUserAuthorizationConfig();
-    await this.authz.requireProjectAccess(actorUserId, orgId, projectId, "manage");
+    const { orgContext } = await this.authz.requireProjectAccess(actorUserId, orgId, projectId, "manage");
+    this.requireActiveOrganization(orgContext);
     await this.requireActiveProject(orgId, projectId);
     const rawState = randomBytes(32).toString("base64url");
     const codeVerifier = options.install ? null : randomBytes(32).toString("base64url");
@@ -241,6 +249,8 @@ export class GitHubService {
     if (codeVerifier) {
       url.searchParams.set("client_id", oauth.clientId);
       url.searchParams.set("redirect_uri", oauth.callbackUrl);
+      url.searchParams.set("prompt", "select_account");
+      url.searchParams.set("scope", "offline_access");
       url.searchParams.set("code_challenge", createHash("sha256").update(codeVerifier).digest("base64url"));
       url.searchParams.set("code_challenge_method", "S256");
     }
@@ -258,14 +268,16 @@ export class GitHubService {
       throw new BadRequestException("This GitHub setup session is invalid or has expired. Please start again.");
     }
     if (session.userId !== actorUserId) throw new ForbiddenException("This GitHub setup session belongs to another user.");
-    await this.authz.requireProjectAccess(actorUserId, session.organizationId, session.projectId, "manage");
+    const { orgContext } = await this.authz.requireProjectAccess(actorUserId, session.organizationId, session.projectId, "manage");
+    this.requireActiveOrganization(orgContext);
     await this.requireActiveProject(session.organizationId, session.projectId);
     const consumed = await this.db.prisma.gitHubInstallSession.updateMany({
       where: { id: session.id, consumedAt: null, expiresAt: { gt: now } }, data: { consumedAt: now },
     });
     if (!consumed.count) throw new BadRequestException("This GitHub setup session has already been used.");
     const result = { organizationId: session.organizationId, projectId: session.projectId, returnToSetup: session.returnToSetup };
-    if (body?.setupAction === "cancel" || body?.error) return { ...result, status: "cancelled" };
+    if (body?.setupAction === "cancel" || body?.error === "access_denied") return { ...result, status: "cancelled" };
+    if (body?.error) throw new BadRequestException("GitHub could not authorize your account. Please start again.");
     if (body?.setupAction === "request") return { ...result, status: "pending" };
     if (!session.codeVerifier) {
       const installationId = requireGitHubNumericId(body?.installationId, "installation ID");
@@ -285,36 +297,47 @@ export class GitHubService {
     if (expectedId && !installations.some((i) => String(i.id) === expectedId)) {
       throw new ForbiddenException("Your GitHub account cannot access this installation of the DevCollab App.");
     }
+    const verifiedInstallations = await Promise.all(installations.map((inst) => this.client.getInstallation(String(inst.id))));
+    if (verifiedInstallations.some((inst) => String(inst.app_id) !== appId)) {
+      throw new ForbiddenException("Unexpected GitHub App installation.");
+    }
     // Recheck after provider requests; organization membership may have changed while away.
-    await this.authz.requireProjectAccess(actorUserId, session.organizationId, session.projectId, "manage");
-    await this.db.prisma.gitHubUserAuthorization.upsert({ where: { userId: actorUserId },
-      create: { userId: actorUserId, githubUserId: String(user.id),
-        encryptedToken: this.encryptUserToken(authorization.token, actorUserId), expiresAt: new Date(Date.now() + authorization.expiresIn * 1000) },
-      update: { githubUserId: String(user.id), encryptedToken: this.encryptUserToken(authorization.token, actorUserId),
-        expiresAt: new Date(Date.now() + authorization.expiresIn * 1000) },
-    });
-    for (const inst of installations) {
-      const verified = await this.client.getInstallation(String(inst.id));
-      if (String(verified.app_id) !== appId) throw new ForbiddenException("Unexpected GitHub App installation.");
-      const data = { accountLogin: verified.account?.login ?? "GitHub", accountType: verified.account?.type ?? "Organization",
-        accountAvatarUrl: verified.account?.avatar_url ?? null, status: verified.suspended_at ? "SUSPENDED" as const : "ACTIVE" as const,
-        suspendedAt: verified.suspended_at ? new Date(verified.suspended_at) : null, deletedAt: null };
-      await this.db.prisma.$transaction(async (tx) => {
-        const saved = await tx.gitHubAppInstallation.upsert({ where: { githubInstallationId: String(inst.id) },
-          create: { githubInstallationId: String(inst.id), ...data }, update: data });
+    const current = await this.authz.requireProjectAccess(actorUserId, session.organizationId, session.projectId, "manage");
+    this.requireActiveOrganization(current.orgContext);
+    await this.requireActiveProject(session.organizationId, session.projectId);
+    const grant = {
+      githubUserId: String(user.id),
+      encryptedToken: this.encryptUserToken(authorization.token, actorUserId),
+      expiresAt: new Date(Date.now() + authorization.expiresIn * 1000),
+    };
+    await this.db.prisma.$transaction(async (tx) => {
+      await tx.gitHubUserAuthorization.upsert({
+        where: { userId: actorUserId }, create: { userId: actorUserId, ...grant }, update: grant,
+      });
+      for (const verified of verifiedInstallations) {
+        const githubInstallationId = String(verified.id);
+        const data = { accountLogin: verified.account?.login ?? "GitHub", accountType: verified.account?.type ?? "Organization",
+          accountAvatarUrl: verified.account?.avatar_url ?? null, status: verified.suspended_at ? "SUSPENDED" as const : "ACTIVE" as const,
+          suspendedAt: verified.suspended_at ? new Date(verified.suspended_at) : null, deletedAt: null };
+        const saved = await tx.gitHubAppInstallation.upsert({ where: { githubInstallationId },
+          create: { githubInstallationId, ...data }, update: data });
         await tx.organizationGitHubInstallation.upsert({ where: { organizationId_installationId: {
           organizationId: session.organizationId, installationId: saved.id } },
           create: { organizationId: session.organizationId, installationId: saved.id, connectedById: actorUserId }, update: {} });
-      });
-    }
+      }
+    });
     return { ...result, status: "ready" };
   }
 
-  async listOrgInstallations(orgId: string, actorUserId?: string): Promise<GitHubInstallationDto[]> {
+  async listOrgInstallations(orgId: string, actorUserId?: string, reportAuthorizationError = false): Promise<GitHubInstallationDto[]> {
     if (!actorUserId) return [];
     let allowed: Set<string>;
-    try { allowed = new Set((await this.authorizedInstallations(actorUserId)).map((i) => String(i.id))); }
-    catch (error) { if (error instanceof UnauthorizedException) return []; throw error; }
+    try {
+      allowed = new Set((await this.authorizedInstallations(actorUserId)).map((i) => String(i.id)));
+    } catch (error) {
+      if (!reportAuthorizationError && error instanceof UnauthorizedException) return [];
+      throw error;
+    }
     const links = await this.db.prisma.organizationGitHubInstallation.findMany({
       where: { organizationId: orgId, installation: { status: { not: "REVOKED" } } },
       include: { installation: true }, orderBy: [{ createdAt: "desc" }],
@@ -604,8 +627,14 @@ export class GitHubService {
     const [githubApp, repo, installations] = await Promise.all([
       Promise.resolve(this.config.getStatus()),
       this.getCurrentProjectRepoRow(orgId, projectId),
-      canManageRepository ? this.listOrgInstallations(orgId, actorUserId).catch(() => {
-        authorizationError = "GitHub authorization is unavailable. Retry or authorize your account again."; return [];
+      canManageRepository ? Promise.resolve().then(() => {
+        this.config.requireUserAuthorizationConfig();
+        return this.listOrgInstallations(orgId, actorUserId, true);
+      }).catch((error: unknown) => {
+        authorizationError = error instanceof UnauthorizedException || error instanceof ServiceUnavailableException
+          ? error.message
+          : "GitHub authorization is unavailable. Retry or authorize your account again.";
+        return [];
       }) : Promise.resolve([]),
     ]);
 
@@ -1677,6 +1706,8 @@ export class GitHubService {
           where: {
             githubRepoId: rawRepoId,
             status: "CONNECTED",
+            organization: { lifecycleStatus: "ACTIVE" },
+            project: { status: "ACTIVE" },
             ...(rawInstId ? { installation: { githubInstallationId: rawInstId } } : {}),
           },
           select: { id: true, organizationId: true, projectId: true },
@@ -1699,6 +1730,8 @@ export class GitHubService {
             where: {
               githubRepoId: rawRepoId,
               status: "CONNECTED",
+              organization: { lifecycleStatus: "ACTIVE" },
+              project: { status: "ACTIVE" },
               ...(rawInstId ? { installation: { githubInstallationId: rawInstId } } : {}),
             },
             select: { id: true },

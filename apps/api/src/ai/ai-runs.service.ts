@@ -1286,7 +1286,6 @@ export class AiRunsService {
           currentStage: approvedPlan ? "QUEUED_EXECUTION" : "QUEUED_PLANNING",
           provider: ai.provider!,
           model: ai.model!,
-          attemptCount: 0,
           workerId: null,
           leaseExpiresAt: null,
           cancelRequestedAt: null,
@@ -1311,6 +1310,8 @@ export class AiRunsService {
           metadata: {
             previousProvider: run.provider,
             previousModel: run.model,
+            previousErrorCode: run.errorCode,
+            previousStage: run.currentStage,
             provider: ai.provider,
             model: ai.model,
           },

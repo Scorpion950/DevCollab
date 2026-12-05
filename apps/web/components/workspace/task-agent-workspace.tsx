@@ -34,6 +34,7 @@ import type {
 } from "@devcollab/shared";
 import { formatAiProviderLabel } from "@/lib/ai-provider";
 import { Button } from "@/components/ui/button";
+import { MarkdownRenderer } from "@/components/ui/markdown-renderer";
 import { StatusBanner } from "@/components/ui/status-banner";
 import {
   AgentPlanStatusBadge,
@@ -856,7 +857,7 @@ export function TaskAgentWorkspace({
                 )}
               </div>
 
-              <p style={{ margin: 0 }}>{displayedProposal.summary}</p>
+              <MarkdownRenderer content={displayedProposal.summary} />
 
               {/* VERIFICATION & SANDBOX STATUS */}
               {run.testRuns.length > 0 && (
@@ -904,9 +905,7 @@ export function TaskAgentWorkspace({
               {/* REVIEWER FINDINGS */}
               <div className="ai-review-card">
                 <strong>Automated Reviewer Summary</strong>
-                <p className="field-hint" style={{ marginTop: ".25rem", marginBottom: 0 }}>
-                  {displayedProposal.reviewSummary}
-                </p>
+                {displayedProposal.reviewSummary && <MarkdownRenderer content={displayedProposal.reviewSummary} />}
                 {displayedProposal.reviewFindings.length > 0 && (
                   <ul className="ai-findings-list">
                     {displayedProposal.reviewFindings.map((finding, idx) => (
@@ -1017,7 +1016,7 @@ export function TaskAgentWorkspace({
 
               {planExpanded && (
                 <div className="form-stack" style={{ gap: ".85rem" }}>
-                  <p style={{ margin: 0 }}>{activePlan.summary}</p>
+                  <MarkdownRenderer content={activePlan.summary} />
 
                   {activePlan.revisionFeedback && (
                     <StatusBanner

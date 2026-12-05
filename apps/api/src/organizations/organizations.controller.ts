@@ -39,6 +39,20 @@ export class OrganizationsController {
     return this.organizations.createOrganization(request.userId, body ?? {});
   }
 
+  @Get("completed")
+  @Header("Cache-Control", "private, no-store")
+  async completed(@Req() request: ScopedRequest) {
+    if (!request.userId) throw new UnauthorizedException();
+    return this.organizations.listCompletedForUser(request.userId);
+  }
+
+  @Get("completion-history")
+  @Header("Cache-Control", "private, no-store")
+  async completionHistory(@Req() request: ScopedRequest) {
+    if (!request.userId) throw new UnauthorizedException();
+    return this.organizations.completionHistoryForUser(request.userId);
+  }
+
   @Get(":orgId")
   @UseGuards(OrgAccessGuard)
   @Header("Cache-Control", "private, no-store")
@@ -73,18 +87,6 @@ export class OrganizationsController {
   async leave(@Req() request: ScopedRequest, @Param("orgId") orgId: string) {
     if (!request.userId) throw new UnauthorizedException();
     return this.organizations.leaveOrganization(request.userId, orgId);
-  }
-
-  @Get("completed")
-  async completed(@Req() request: ScopedRequest) {
-    if (!request.userId) throw new UnauthorizedException();
-    return this.organizations.listCompletedForUser(request.userId);
-  }
-
-  @Get("completion-history")
-  async completionHistory(@Req() request: ScopedRequest) {
-    if (!request.userId) throw new UnauthorizedException();
-    return this.organizations.completionHistoryForUser(request.userId);
   }
 
   @Post(":orgId/complete")

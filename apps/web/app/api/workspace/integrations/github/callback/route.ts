@@ -23,6 +23,15 @@ export async function GET(request: Request) {
     return NextResponse.redirect(new URL("/app/projects?githubError=missing_state", origin));
   }
 
+  const cookieStore = await cookies();
+  const cookieName = /^[\w-]{43}$/.test(state) ? `github_setup_${state}` : null;
+  const recovery = cookieName ? cookieStore.get(cookieName)?.value : undefined;
+  const returnPath = (projectId: string, returnToSetup?: boolean) =>
+    returnToSetup ? `/app/projects?setupProject=${encodeURIComponent(projectId)}` : `/app/projects/${encodeURIComponent(projectId)}/repository`;
+  function clearRecovery() {
+    if (cookieName) cookieStore.set(cookieName, "", { maxAge: 0, path: url.pathname });
+  }
+
   const res = await apiUserFetch<{
     status: "ready" | "cancelled" | "pending" | "authorize";
     authorizeUrl?: string;
@@ -36,14 +45,36 @@ export async function GET(request: Request) {
   });
 
   if (!res.ok) {
-    const fallback = new URL("/app/projects", origin);
-    fallback.searchParams.set("githubError", "Authorization could not be completed. Your saved project is available below; open Repository to retry.");
+    let path = "/app/projects";
+    if (recovery) {
+      try {
+        const saved = JSON.parse(recovery);
+        if (saved.userId === session.user.id && typeof saved.projectId === "string") {
+          path = returnPath(saved.projectId, saved.returnToSetup === true);
+        }
+      } catch {
+        // A malformed recovery cookie carries no return destination.
+      }
+    }
+    clearRecovery();
+    const fallback = new URL(path, origin);
+    fallback.searchParams.set("setup", "failed");
     return NextResponse.redirect(fallback);
   }
 
-  if (res.data.status === "authorize" && res.data.authorizeUrl) return NextResponse.redirect(res.data.authorizeUrl);
+  clearRecovery();
+  if (res.data.status === "authorize" && res.data.authorizeUrl) {
+    const nextState = new URL(res.data.authorizeUrl).searchParams.get("state");
+    if (nextState && /^[\w-]{43}$/.test(nextState)) {
+      cookieStore.set(`github_setup_${nextState}`, JSON.stringify({
+        userId: session.user.id, projectId: res.data.projectId, returnToSetup: res.data.returnToSetup,
+      }), {
+        httpOnly: true, sameSite: "lax", path: url.pathname, secure: origin.startsWith("https://"), maxAge: 20 * 60,
+      });
+    }
+    return NextResponse.redirect(res.data.authorizeUrl);
+  }
 
-  const cookieStore = await cookies();
   cookieStore.set(ACTIVE_ORG_COOKIE, res.data.organizationId, {
     httpOnly: true,
     sameSite: "lax",
@@ -52,14 +83,13 @@ export async function GET(request: Request) {
     secure: process.env.NODE_ENV === "production" && origin.startsWith("https://"),
   });
 
-  const dest = new URL(res.data.returnToSetup ? `/app/projects?setupProject=${encodeURIComponent(res.data.projectId)}` : `/app/projects/${encodeURIComponent(res.data.projectId)}/repository`, origin);
+  const dest = new URL(returnPath(res.data.projectId, res.data.returnToSetup), origin);
   if (res.data.status === "cancelled") {
     dest.searchParams.set("setup", "cancelled");
   } else if (res.data.status === "pending") {
     dest.searchParams.set("setup", "pending");
   } else {
     dest.searchParams.set("setup", "select");
-
   }
   return NextResponse.redirect(dest);
 }

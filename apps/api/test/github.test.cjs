@@ -1,6 +1,12 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { createHmac, generateKeyPairSync } = require("node:crypto");
+const { mkdtemp, rm, writeFile } = require("node:fs/promises");
+const { tmpdir } = require("node:os");
+const path = require("node:path");
+const { ConfigModule, ConfigService } = require("@nestjs/config");
+const { NestFactory } = require("@nestjs/core");
+const { Module } = require("@nestjs/common");
 
 const { AuthorizationService } = require("../dist/authorization/authorization.service");
 const { ProjectAccessGuard } = require("../dist/authorization/project-access.guard");
@@ -33,6 +39,44 @@ async function setupAuthorizedProject(env, userId = "owner", key = "ONE") {
   await env.github.completeInstallCallback(userId, { state: url.searchParams.get("state"), code: userId });
   return { org, project, userId };
 }
+
+test("Nest loads API-only GitHub OAuth settings from an env file and reports names for invalid settings", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "devcollab-github-config-"));
+  const callbackUrl = "https://devcollab.example.com/api/workspace/integrations/github/callback";
+  try {
+    const file = path.join(directory, ".env");
+    await writeFile(file, [
+      "GITHUB_APP_CLIENT_ID=test-app-id",
+      "GITHUB_APP_CLIENT_SECRET=test-app-secret",
+      `GITHUB_APP_CALLBACK_URL=${callbackUrl}`,
+      `GITHUB_TOKEN_ENCRYPTION_KEY=${"a1".repeat(32)}`,
+    ].join("\n"));
+    class TestModule {}
+    Module({ imports: [ConfigModule.forRoot({
+      envFilePath: file, ignoreEnvVars: true, validate: validateEnvironment,
+    })] })(TestModule);
+    const app = await NestFactory.createApplicationContext(TestModule, { logger: false });
+    try {
+      const oauth = new GitHubConfigService(app.get(ConfigService)).requireUserAuthorizationConfig();
+      assert.equal(oauth.callbackUrl, callbackUrl);
+      assert.equal(oauth.encryptionKey.length, 32);
+    } finally {
+      await app.close();
+    }
+    const broken = new GitHubConfigService({ get: () => ({
+      clientId: "test-app-id", clientSecret: "never-return-this-fake-secret",
+      callbackUrl: "https://devcollab.example.com/wrong?test=secret-test-query", tokenEncryptionKey: "a".repeat(32),
+    }) });
+    assert.throws(() => broken.requireUserAuthorizationConfig(), (error) => {
+      assert.equal(error.getStatus(), 503);
+      assert.deepEqual(error.getResponse().missingFields, ["GITHUB_APP_CALLBACK_URL", "GITHUB_TOKEN_ENCRYPTION_KEY"]);
+      assert.doesNotMatch(JSON.stringify(error.getResponse()), /never-return|secret-test-query/);
+      return true;
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test("User authorization intersection rejects forged installations/repositories and never shares another user's grant", async () => {
   const env = createGitHubTestEnv();
@@ -276,7 +320,7 @@ function createGitHubTestEnv(options = {}) {
       },
       create: async ({ data }) => {
         const now = new Date();
-        const org = { id: nextId("org"), description: null, ...data, createdAt: now, updatedAt: now };
+        const org = { id: nextId("org"), description: null, lifecycleStatus: "ACTIVE", ...data, createdAt: now, updatedAt: now };
         state.organizations.set(org.id, org);
         return org;
       },

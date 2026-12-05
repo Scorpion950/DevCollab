@@ -387,14 +387,14 @@ export class OrganizationsService {
       throw new ConflictException("Only a completed organization can be reopened.");
     }
     const reopened = await this.db.prisma.$transaction(async (tx) => {
-      await tx.organization.update({
-        where: { id: orgId },
+      const updated = await tx.organization.updateMany({
+        where: {
+          id: orgId, lifecycleStatus: "COMPLETED",
+          memberships: { some: { userId: actorUserId, role: "OWNER", status: "ACTIVE" } },
+        },
         data: { lifecycleStatus: "ACTIVE", completedAt: null },
       });
-      await tx.organizationCompletionRecord.updateMany({
-        where: { organizationId: orgId, creatorId: actorUserId, status: "COMPLETED" },
-        data: { status: "COMPLETED", completedAt: membership.organization.completedAt ?? new Date() },
-      });
+      if (!updated.count) throw new ConflictException("The organization can no longer be resumed. Refresh and try again.");
       return tx.organizationMembership.findUniqueOrThrow({
         where: { organizationId_userId: { organizationId: orgId, userId: actorUserId } },
         include: { organization: true },
@@ -487,7 +487,7 @@ export class OrganizationsService {
       await tx.organization.update({
         where: { id: orgId },
         data: {
-          lifecycleStatus: "ACTIVE",
+          lifecycleStatus: membership.organization.completedAt ? "COMPLETED" : "ACTIVE",
           deletionRequestedAt: null,
           scheduledDeletionAt: null,
           deletionCleanupAttemptedAt: null,

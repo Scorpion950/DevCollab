@@ -61,7 +61,7 @@ export default async function ProjectRepositoryPage({
     );
   }
 
-  const setupNotice = setup === "select" || setup === "cancelled" || setup === "pending" ? setup : null;
+  const setupNotice = setup === "select" || setup === "cancelled" || setup === "pending" || setup === "failed" ? setup : null;
 
   return (
     <RepositoryOverviewPanel
@@ -69,6 +69,7 @@ export default async function ProjectRepositoryPage({
       initialOverview={repoRes.data}
       initialInstallationId={installationId ?? null}
       setupNotice={setupNotice}
+      readOnly={activeOrg.lifecycleStatus !== "ACTIVE"}
     />
   );
 }

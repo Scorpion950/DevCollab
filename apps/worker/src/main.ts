@@ -58,7 +58,24 @@ async function main() {
     }),
   );
 
+  let nextCleanupAt = 0;
   while (!shuttingDown) {
+    if (Date.now() >= nextCleanupAt) {
+      nextCleanupAt = Date.now() + 30_000;
+      try {
+        const deletions = await prisma.workspaceDeletionJob.findMany({ orderBy: { createdAt: "asc" }, take: 20 });
+        for (const deletion of deletions) {
+          try {
+            await runtimeServer.purgeDeletedWorkspace(deletion);
+            await prisma.workspaceDeletionJob.deleteMany({ where: { workspaceId: deletion.workspaceId } });
+          } catch {
+            console.error(JSON.stringify({ event: "workspace_deletion_cleanup_failed", workspaceId: deletion.workspaceId }));
+          }
+        }
+      } catch {
+        console.error(JSON.stringify({ event: "workspace_deletion_queue_unavailable" }));
+      }
+    }
     try {
       const processed = await processor.processNextOnce();
       if (!processed) {

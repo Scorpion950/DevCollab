@@ -809,7 +809,7 @@ test("Retrying failed execution updates run provider/model to NVIDIA NIM while k
   assert.equal(retried.requestedPhase, "EXECUTE");
   assert.equal(retried.provider, "openai-compatible");
   assert.equal(retried.model, "nvidia/nemotron-3.5-lightning-30b-a3b");
-  assert.equal(retried.attemptCount, 0);
+  assert.equal(retried.attemptCount, 5);
   assert.equal(retried.errorCode, null);
   assert.equal(retried.activePlan.status, "APPROVED");
   assert.equal(retried.usageRecords[0].provider, "openai");

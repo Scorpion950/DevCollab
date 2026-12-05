@@ -449,7 +449,7 @@ export function IdeAiAssistantPanel({
         {status?.configured && (
           <div className="ai-assistant-meta-row">
             <span className="badge badge-accent" title={status.model ?? undefined}>
-              {formatAiProviderLabel(status.provider, status.model)}
+              {status.providerLabel ?? formatAiProviderLabel(status.provider, status.model)}
               {status.model ? ` · ${status.model}` : ""}
             </span>
             <span className="field-hint">
@@ -497,6 +497,8 @@ export function IdeAiAssistantPanel({
 
         {contextOpen && (
           <div className="ai-context-chips">
+            {taskId && <span className="badge">Linked task</span>}
+            {activeConv && activeConv.messages.length > 0 && <span className="badge">Recent conversation</span>}
             {activeFilePath && (
               <span className="label-chip">
                 <FileCode2 size={11} /> {activeFilePath}
@@ -647,6 +649,10 @@ export function IdeAiAssistantPanel({
             {msg.attachedContext && msg.role === "ASSISTANT" && (
               <div className="ai-msg-context">
                 Context: {msg.attachedContext.includedFiles.map((f) => f.path).join(", ") || "project"}
+                {" · "}
+                <span title="Estimate from your prompt, selected and attached file content, and included Git diff. System instructions and conversation history are excluded.">
+                  About {msg.attachedContext.estimatedInputTokens.toLocaleString()} prompt and file tokens
+                </span>
                 {msg.attachedContext.excludedSensitiveCount > 0
                   ? ` (${msg.attachedContext.excludedSensitiveCount} sensitive excluded)`
                   : ""}

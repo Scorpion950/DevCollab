@@ -559,6 +559,6 @@ export class CollabStore {
   async purgeSessionStorage(sessionId: string): Promise<void> {
     await this.closeSessionRooms(sessionId);
     const dir = path.resolve(this.snapshotRootDir, "_collab", safeIdSegment(sessionId));
-    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    await rm(dir, { recursive: true, force: true });
   }
 }
